@@ -1,0 +1,43 @@
+{
+  "schemaVersion": "1.0",
+  "application": {
+    "navigationTimeoutMs": 30000,
+    "actionTimeoutMs": 10000
+  },
+  "tests": {
+    "directory": "tests",
+    "filePattern": "**/*.spec.ts",
+    "testCommand": "npx playwright test",
+    "structuredResultsPath": "generated-reports/playwright-results.json"
+  },
+  "locators": {
+    "allowAncestorTestId": true,
+    "maxAncestorChainSegments": 2,
+    "requireMeaningfulAncestor": true,
+    "allowCssFallback": true,
+    "allowNthChild": false
+  },
+  "review": {
+    "enabled": true,
+    "maxCyclesPerIssue": 5,
+    "maxOverallRounds": 5,
+    "runAffectedTestsAfterAcceptedFix": true,
+    "runFullTestFileAtEnd": true
+  },
+  "reporter": {
+    "maxAttempts": 5,
+    "rerunFailures": true,
+    "failCiOnConsistentFailure": true,
+    "failCiOnInconclusive": true,
+    "failCiOnFlaky": false
+  },
+  "reports": {
+    "directory": "generated-reports",
+    "testsAuthorSummary": "tests-author-summary.md",
+    "testsReviewerReport": "tests-reviewer-report.md",
+    "testReporterMarkdown": "test-report.md",
+    "testReporterJson": "test-report.json",
+    "testRecommenderMarkdown": "test-recommendations.md",
+    "testRecommenderJson": "test-recommendations.json"
+  }
+}

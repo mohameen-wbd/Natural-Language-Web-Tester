@@ -1,0 +1,651 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<title>LLM Test Author</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 720px; margin: 40px auto; }
+  #header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+  #header h2 { margin: 0; }
+  button {
+    font-family: inherit; background: #fff; color: #111; border: 1px solid #ccc;
+    border-radius: 6px; padding: 6px 10px;
+  }
+  /* Unstyled buttons/inputs otherwise rely on each browser's own faint native
+     disabled look (barely-greyed text, background often unchanged) — easy to
+     miss entirely while the agent is thinking and the whole composer/setup
+     form is disabled. Make it unambiguous everywhere instead. */
+  button:disabled { background: #f2f2f2; color: #999; border-color: #ddd; cursor: not-allowed; }
+  #log { border: 1px solid #ddd; border-radius: 8px; padding: 12px; min-height: 320px;
+         max-height: 60vh; overflow-y: auto; margin-bottom: 12px; }
+  .msg { margin: 6px 0; }
+  .msg.user { color: #111; font-weight: 600; }
+  .msg.tool { color: #888; font-size: 0.85em; font-family: monospace; white-space: pre-wrap; }
+  .msg.file { color: #0a7a2f; font-weight: 600; }
+  .msg.error { color: #b00020; font-weight: 600; }
+  /* Markdown rendered into assistant/file/error/user bubbles (tool-call
+     traces stay plain text — see MARKDOWN_CLASSES in the script below). */
+  .msg > :first-child { margin-top: 0; }
+  .msg > :last-child { margin-bottom: 0; }
+  .msg p, .msg ul, .msg ol, .msg pre, .msg blockquote { margin: 0 0 6px; }
+  .msg ul, .msg ol { padding-left: 22px; }
+  .msg code { background: rgba(0, 0, 0, 0.06); border-radius: 3px; padding: 1px 4px;
+              font-family: monospace; font-size: 0.9em; }
+  .msg pre { background: rgba(0, 0, 0, 0.06); border-radius: 6px; padding: 8px 10px;
+             overflow-x: auto; }
+  .msg pre code { background: none; padding: 0; }
+  .msg blockquote { padding-left: 10px; border-left: 3px solid #ddd; color: #555; }
+  .msg a { color: #1447b2; }
+  .setup-row { display: flex; gap: 8px; margin-bottom: 8px; align-items: center; }
+  .setup-row[hidden] { display: none; }
+  .setup-row input, .setup-row select, .setup-row textarea {
+    flex: 1; min-width: 0; padding: 8px; font-family: inherit;
+    background: #fff; color: #111; border: 1px solid #ccc; border-radius: 6px;
+  }
+  /* Only select needs this — its chosen-option text is a single line the
+     browser otherwise lets overflow past the box's own border rather than
+     clipping, unlike input/textarea. */
+  .setup-row select { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* Only the background/cursor signal "not editable yet" — text color stays
+     the same as enabled fields, so a saved value already sitting in a
+     disabled field (e.g. specialInstructions, pre-filled on load before the
+     socket connects) is never mistaken for the empty placeholder. */
+  .setup-row input:disabled, .setup-row select:disabled, .setup-row textarea:disabled {
+    background: #f2f2f2; color: #111; cursor: not-allowed;
+  }
+  .setup-row input:disabled::placeholder, .setup-row textarea:disabled::placeholder { color: #999; }
+  .setup-row #effortOverride { flex: 0 0 160px; }
+  /* Its option text ("Vision fallback: one-at-a-time...") runs noticeably
+     longer than the model dropdown next to it — give it more of the row so
+     there's less need for the ellipsis above. */
+  .setup-row #visionModeSelect { flex: 1.6; min-width: 0; }
+  .setup-row button { flex: 0 0 auto; }
+  .setup-row label.checkbox { flex: 0 0 auto; font-size: 0.9em; color: #333;
+                               display: flex; align-items: center; gap: 4px; white-space: nowrap; }
+  .setup-buttons-gap { flex: 0 0 auto; width: 1px; height: 24px; background: #ddd; margin: 0 8px; }
+  #specialInstructions { resize: vertical; min-height: 40px; }
+  .setup-hint { font-size: 0.8em; color: #888; margin: 0 0 6px; }
+  .setup-hint:last-of-type { margin-bottom: 16px; }
+  #status { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-radius: 8px;
+            margin-bottom: 12px; font-size: 0.9em; font-weight: 600; }
+  #status[hidden] { display: none; }
+  #status.exploring { background: #eef4ff; color: #1447b2; }
+  #status.verifying { background: #fff6e5; color: #94670a; }
+  #status.finished { background: #e8f7ec; color: #1a7a34; }
+  #status.failed { background: #fdeaea; color: #b00020; }
+  #composer { display: flex; gap: 8px; }
+  #composer input {
+    flex: 1; padding: 8px; font-family: inherit; background: #fff; color: #111;
+    border: 1px solid #ccc; border-radius: 6px;
+  }
+  #composer input:disabled { background: #f2f2f2; color: #999; cursor: not-allowed; }
+  #stopBtn { flex: 0 0 auto; }
+  #typing { display: flex; align-items: center; gap: 6px; color: #888;
+            font-size: 0.85em; font-family: monospace; margin-bottom: 12px; }
+  #typing[hidden] { display: none; }
+  #typing .dot { width: 6px; height: 6px; border-radius: 50%; background: #888;
+                 animation: typingBlink 1.2s infinite ease-in-out; }
+  #typing .dot:nth-child(2) { animation-delay: 0.2s; }
+  #typing .dot:nth-child(3) { animation-delay: 0.4s; }
+  @keyframes typingBlink {
+    0%, 80%, 100% { opacity: 0.2; }
+    40% { opacity: 1; }
+  }
+
+  /* Dark mode — toggled via the button in #header, applied as a class on
+     <body> rather than prefers-color-scheme, so it's an explicit choice
+     (persisted through the same defaults file as everything else) rather
+     than following the OS setting behind the user's back. */
+  body.dark { background: #1a1a1a; color: #e4e4e4; }
+  body.dark button {
+    background: #2e2e2e; color: #e4e4e4; border: 1px solid #555; border-radius: 6px; padding: 6px 10px;
+  }
+  body.dark button:disabled { background: #262626; color: #777; border-color: #444; cursor: not-allowed; }
+  body.dark #log { border-color: #444; }
+  body.dark .msg.user { color: #f2f2f2; }
+  body.dark .msg.tool { color: #999; }
+  body.dark .msg.file { color: #4fd67a; }
+  body.dark .msg.error { color: #ff6b6b; }
+  body.dark .msg code { background: rgba(255, 255, 255, 0.1); }
+  body.dark .msg pre { background: rgba(255, 255, 255, 0.08); }
+  body.dark .msg blockquote { border-left-color: #555; color: #aaa; }
+  body.dark .msg a { color: #6ea8fe; }
+  body.dark .setup-row input, body.dark .setup-row select, body.dark .setup-row textarea {
+    background: #262626; color: #e4e4e4; border-color: #555;
+  }
+  body.dark .setup-row input:disabled, body.dark .setup-row select:disabled, body.dark .setup-row textarea:disabled {
+    background: #202020; color: #e4e4e4;
+  }
+  body.dark .setup-row input:disabled::placeholder, body.dark .setup-row textarea:disabled::placeholder { color: #777; }
+  body.dark .setup-row label.checkbox { color: #ccc; }
+  body.dark .setup-buttons-gap { background: #444; }
+  body.dark .setup-hint { color: #999; }
+  body.dark #status.exploring { background: #16233d; color: #7fb0ff; }
+  body.dark #status.verifying { background: #3a2f10; color: #ffcf66; }
+  body.dark #status.finished { background: #123a1e; color: #5fd484; }
+  body.dark #status.failed { background: #3a1414; color: #ff7676; }
+  body.dark #composer input {
+    background: #262626; color: #e4e4e4; border: 1px solid #555; border-radius: 6px;
+  }
+  body.dark #composer input:disabled { background: #202020; color: #777; }
+  body.dark #typing { color: #999; }
+  body.dark #typing .dot { background: #999; }
+</style>
+</head>
+<body>
+  <div id="header">
+    <h2>Chat-driven Playwright test author</h2>
+    <button id="darkModeToggle" type="button">🌙 Dark mode</button>
+  </div>
+  <div id="setup">
+    <div class="setup-row">
+      <input id="appUrlOverride" placeholder="e.g. localhost:5173 or https://staging.example.com (optional — overrides .env)" disabled />
+    </div>
+    <div class="setup-row">
+      <input id="sourceDirectoryOverride" placeholder="App source directory (optional — overrides .env)" disabled />
+    </div>
+    <div class="setup-row">
+      <select id="aiRunnerSelect" disabled>
+        <option value="claude">Claude</option>
+        <option value="ollama">Ollama (local)</option>
+      </select>
+    </div>
+    <div class="setup-row runner-claude">
+      <select id="modelOverride" disabled></select>
+      <select id="effortOverride" disabled></select>
+    </div>
+    <div class="setup-row runner-ollama" hidden>
+      <select id="ollamaModelOverride" disabled></select>
+    </div>
+    <div class="setup-row runner-ollama-vision" hidden>
+      <select id="visionModeSelect" disabled>
+        <option value="off">Vision fallback: off</option>
+        <option value="parallel">Vision fallback: parallel</option>
+        <option value="one-at-a-time">Vision fallback: one-at-a-time</option>
+      </select>
+      <select id="visionModelOverride" disabled hidden></select>
+    </div>
+    <div class="setup-row">
+      <textarea id="specialInstructions" rows="2" placeholder="Special instructions for this app (UI quirks, test credentials, etc. — optional)" disabled></textarea>
+    </div>
+    <div class="setup-row">
+      <label class="checkbox"><input type="checkbox" id="headlessToggle" disabled /> Headless exploration browser</label>
+      <label class="checkbox"><input type="checkbox" id="allowQuestionsToggle" disabled /> Allow the AI to ask me questions</label>
+    </div>
+    <div class="setup-row setup-buttons">
+      <button id="loadConfigBtn" disabled>Load Configs to Chat</button>
+      <span class="setup-buttons-gap"></span>
+      <button id="saveDefaultsBtn" disabled>💾 Save as default</button>
+      <button id="resetDefaultsBtn" disabled>↺ Reset defaults</button>
+    </div>
+  </div>
+  <div class="setup-hint">Fields below are pre-filled with the current default (saved, or .env/built-in if nothing's saved). Edit any of them to change this session only.</div>
+  <div class="setup-hint">"Save as default" persists the settings above locally for next time; "Reset defaults" clears them.</div>
+  <div class="setup-hint">Uncheck "headless" to watch the agent explore the app live in a visible browser window.</div>
+  <div class="setup-hint">Uncheck "ask me questions" to make the agent fully autonomous — it'll assume an answer and document it instead of pausing for a reply.</div>
+  <div class="setup-hint">Ollama runs fully locally against a model you've already pulled — make sure "ollama serve" is running and the model supports tool calling (not every model does; the dropdown only lists what "ollama list" reports installed).</div>
+  <div class="setup-hint">Vision fallback (Ollama only) hands screenshots to a second, vision-capable model for elements the accessibility tree can't describe (icon-only buttons, canvases, custom widgets). "Parallel" keeps both models loaded; "one-at-a-time" unloads whichever isn't in use, trading latency for GPU/RAM headroom on weaker machines. Leave it "off" to skip it entirely.</div>
+  <div id="status" hidden></div>
+  <div id="log"></div>
+  <div id="typing" hidden>
+    <span>NL-WebT is thinking</span>
+    <span class="dot"></span><span class="dot"></span><span class="dot"></span>
+  </div>
+  <div id="composer">
+    <input id="input" placeholder="Describe the scenario to test..." autocomplete="off" disabled />
+    <button id="sendBtn" disabled>Send</button>
+    <button id="stopBtn" hidden>⏹ Stop</button>
+  </div>
+<script src="/vendor/marked/marked.umd.js"></script>
+<script src="/vendor/dompurify/purify.min.js"></script>
+<script>
+  const log = document.getElementById('log');
+  const typing = document.getElementById('typing');
+  const status = document.getElementById('status');
+  const input = document.getElementById('input');
+  // Chrome/Firefox restore an in-progress text input's value across a plain
+  // page reload (independent of autocomplete, tied to session-history
+  // reload), which reads as "still there" for a box that's about to start a
+  // brand-new session with no memory of it — clear it explicitly so a reload
+  // always begins from a genuinely blank composer.
+  input.value = '';
+  const sendBtn = document.getElementById('sendBtn');
+  const stopBtn = document.getElementById('stopBtn');
+  const setup = document.getElementById('setup');
+  const setupHints = document.querySelectorAll('.setup-hint');
+  const appUrlOverride = document.getElementById('appUrlOverride');
+  const sourceDirectoryOverride = document.getElementById('sourceDirectoryOverride');
+  const aiRunnerSelect = document.getElementById('aiRunnerSelect');
+  const modelOverride = document.getElementById('modelOverride');
+  const effortOverride = document.getElementById('effortOverride');
+  const ollamaModelOverride = document.getElementById('ollamaModelOverride');
+  const visionModeSelect = document.getElementById('visionModeSelect');
+  const visionModelOverride = document.getElementById('visionModelOverride');
+  const runnerClaudeRow = document.querySelector('.runner-claude');
+  const runnerOllamaRows = document.querySelectorAll('.runner-ollama, .runner-ollama-vision');
+  const specialInstructions = document.getElementById('specialInstructions');
+  const headlessToggle = document.getElementById('headlessToggle');
+  const allowQuestionsToggle = document.getElementById('allowQuestionsToggle');
+  const loadConfigBtn = document.getElementById('loadConfigBtn');
+  const saveDefaultsBtn = document.getElementById('saveDefaultsBtn');
+  const resetDefaultsBtn = document.getElementById('resetDefaultsBtn');
+  const darkModeToggle = document.getElementById('darkModeToggle');
+  const setupInputs = [
+    appUrlOverride, sourceDirectoryOverride, aiRunnerSelect, modelOverride, effortOverride,
+    ollamaModelOverride, visionModeSelect, visionModelOverride, specialInstructions,
+    headlessToggle, allowQuestionsToggle, loadConfigBtn, saveDefaultsBtn, resetDefaultsBtn,
+  ];
+
+  // Purely cosmetic, so unlike the rest of the setup form it applies
+  // immediately on click rather than waiting for Load Configs to Chat —
+  // it's still folded into the same save/reset-defaults payloads below so
+  // it's remembered next time.
+  function setDarkMode(enabled) {
+    document.body.classList.toggle('dark', enabled);
+    darkModeToggle.textContent = enabled ? '☀️ Light mode' : '🌙 Dark mode';
+  }
+  darkModeToggle.onclick = () => setDarkMode(!document.body.classList.contains('dark'));
+
+  // Each runner only shows the config that applies to it — Claude gets
+  // model + effort, Ollama gets a model (installed-models dropdown) plus
+  // the vision-fallback mode/model. The vision model dropdown itself is
+  // further hidden when the mode is "off", since it's meaningless then.
+  function updateRunnerVisibility() {
+    const isOllama = aiRunnerSelect.value === 'ollama';
+    runnerClaudeRow.hidden = isOllama;
+    for (const row of runnerOllamaRows) row.hidden = !isOllama;
+    visionModelOverride.hidden = !isOllama || visionModeSelect.value === 'off';
+  }
+  aiRunnerSelect.addEventListener('change', updateRunnerVisibility);
+  visionModeSelect.addEventListener('change', updateRunnerVisibility);
+  let outputPath = 'generated';
+  // file_written is shown immediately, but clearly labeled as a draft —
+  // it's often a version that doesn't pass yet, mid fix-up loop. test_run
+  // lands even more often mid-loop, so it's held back entirely: a bare
+  // pass/fail with no "draft" framing reads as a verdict, not progress.
+  // Both get their real, final confirmation once report_status says the
+  // scenario is actually done (finished) or has exhausted its attempts
+  // (failed).
+  let pendingFileWritten = null;
+  let pendingTestRun = null;
+
+  // Pre-fills the setup form with the effective defaults (a saved
+  // chat-ui-defaults.config.json, layered over .env) as real, editable
+  // field values/selections — not just placeholders or descriptive labels
+  // — so what's shown is exactly what Load Configs to Chat (or Save as default)
+  // will actually use.
+  function applyConfig({
+    defaultModel, defaultEffort, effortLevels, defaultSourceDirectory, defaultTargetAppUrl, models,
+    defaultHeadless, defaultAllowQuestions, defaultSpecialInstructions,
+    defaultAiRunner, defaultOllamaModel, ollamaModels,
+    defaultOllamaVisionMode, defaultOllamaVisionModel, defaultDarkMode,
+  }) {
+    setDarkMode(!!defaultDarkMode);
+    appUrlOverride.placeholder = 'e.g. localhost:5173 or https://staging.example.com';
+    appUrlOverride.value = defaultTargetAppUrl ?? '';
+    sourceDirectoryOverride.placeholder = 'App source directory';
+    sourceDirectoryOverride.value = defaultSourceDirectory ?? '';
+
+    headlessToggle.checked = defaultHeadless;
+    allowQuestionsToggle.checked = defaultAllowQuestions;
+    specialInstructions.value = defaultSpecialInstructions ?? '';
+
+    aiRunnerSelect.value = defaultAiRunner ?? 'claude';
+    updateRunnerVisibility();
+
+    modelOverride.innerHTML = '';
+    for (const model of models ?? []) {
+      const opt = document.createElement('option');
+      opt.value = model.value;
+      opt.textContent = model.description ? `${model.displayName} — ${model.description}` : model.displayName;
+      modelOverride.appendChild(opt);
+    }
+    // The live list might not include the current default (e.g. it failed
+    // to load, or the default is an alias not in that list) — add it so it
+    // stays genuinely selected rather than silently falling back to
+    // whichever option happens to be first.
+    if (!models?.some((m) => m.value === defaultModel)) {
+      const opt = document.createElement('option');
+      opt.value = defaultModel;
+      opt.textContent = defaultModel;
+      modelOverride.appendChild(opt);
+    }
+    modelOverride.value = defaultModel;
+    if (!models?.length) {
+      addMsg('tool', 'Could not load the live model list from the Claude CLI — only the current default is selectable.');
+    }
+
+    effortOverride.innerHTML = '';
+    for (const level of effortLevels) {
+      const opt = document.createElement('option');
+      opt.value = level;
+      opt.textContent = `Effort: ${level}`;
+      effortOverride.appendChild(opt);
+    }
+    effortOverride.value = defaultEffort;
+
+    ollamaModelOverride.innerHTML = '';
+    for (const model of ollamaModels ?? []) {
+      const opt = document.createElement('option');
+      opt.value = model.name;
+      opt.textContent = model.parameterSize ? `${model.name} (${model.parameterSize})` : model.name;
+      ollamaModelOverride.appendChild(opt);
+    }
+    if (!ollamaModels?.some((m) => m.name === defaultOllamaModel)) {
+      const opt = document.createElement('option');
+      opt.value = defaultOllamaModel;
+      opt.textContent = `${defaultOllamaModel} (not installed — run "ollama pull ${defaultOllamaModel}")`;
+      ollamaModelOverride.appendChild(opt);
+    }
+    ollamaModelOverride.value = defaultOllamaModel;
+    if (!ollamaModels?.length) {
+      addMsg('tool', 'Could not list installed Ollama models — is "ollama serve" running? Only the current default is selectable.');
+    }
+
+    visionModeSelect.value = defaultOllamaVisionMode ?? 'off';
+
+    visionModelOverride.innerHTML = '';
+    for (const model of ollamaModels ?? []) {
+      const opt = document.createElement('option');
+      opt.value = model.name;
+      opt.textContent = model.parameterSize ? `${model.name} (${model.parameterSize})` : model.name;
+      visionModelOverride.appendChild(opt);
+    }
+    if (!ollamaModels?.some((m) => m.name === defaultOllamaVisionModel)) {
+      const opt = document.createElement('option');
+      opt.value = defaultOllamaVisionModel;
+      opt.textContent = `${defaultOllamaVisionModel} (not installed — run "ollama pull ${defaultOllamaVisionModel}")`;
+      visionModelOverride.appendChild(opt);
+    }
+    visionModelOverride.value = defaultOllamaVisionModel;
+
+    updateRunnerVisibility();
+  }
+
+  function loadConfigFromServer() {
+    return fetch('/config')
+      .then((r) => r.json())
+      .then(applyConfig)
+      .catch(() => {
+        addMsg('error', 'Could not load default settings from the server.');
+        headlessToggle.checked = true;
+        allowQuestionsToggle.checked = true;
+      });
+  }
+
+  loadConfigFromServer();
+
+  // Raw tool-call traces (JSON-stringified args) are excluded: they're
+  // debug-style dumps most likely to contain a stray "_" or "*" that would
+  // misrender as unintended markdown emphasis. Everything conversational —
+  // the assistant's own replies, the user's input, and our file/error
+  // status lines (which intentionally use backticks/bold) — benefits from it.
+  const MARKDOWN_CLASSES = new Set(['assistant', 'user', 'file', 'error']);
+
+  function renderMarkdown(text) {
+    // breaks: true keeps a single newline behaving like the old plain-text
+    // rendering did, instead of markdown's default of merging it into the
+    // same paragraph as a plain space.
+    const html = marked.parse(text, { breaks: true, gfm: true });
+    return DOMPurify.sanitize(html);
+  }
+
+  function addMsg(cls, text) {
+    const div = document.createElement('div');
+    div.className = 'msg ' + cls;
+    if (MARKDOWN_CLASSES.has(cls)) {
+      div.innerHTML = renderMarkdown(text);
+      for (const a of div.querySelectorAll('a')) {
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+      }
+    } else {
+      div.textContent = text;
+    }
+    log.appendChild(div);
+    log.scrollTop = log.scrollHeight;
+  }
+
+  function showTyping() {
+    typing.hidden = false;
+    log.scrollTop = log.scrollHeight;
+  }
+
+  function hideTyping() {
+    typing.hidden = true;
+  }
+
+  const STATUS_ICONS = { exploring: '🔍', verifying: '🧪', finished: '✅', failed: '❌' };
+  function showStatus(title, statusValue) {
+    status.hidden = false;
+    status.className = statusValue;
+    const icon = STATUS_ICONS[statusValue] ?? '•';
+    const label = statusValue.charAt(0).toUpperCase() + statusValue.slice(1);
+    status.textContent = `${icon} ${label}: ${title}`;
+  }
+
+  function setSetupEnabled(enabled) {
+    for (const el of setupInputs) el.disabled = !enabled;
+  }
+
+  const ws = new WebSocket(`ws://${location.host}/ws`);
+  ws.onopen = () => {
+    addMsg('tool', 'Connected. Optionally adjust the settings below, then press Load Configs to Chat.');
+    setSetupEnabled(true);
+  };
+  // The server disposes the session (SDK stream + browser) as soon as this
+  // socket closes, and there's no reconnect/resume — so a dropped connection
+  // (network blip, laptop sleep, idle proxy timeout, etc.) silently ends the
+  // session server-side while this tab would otherwise just sit on its last
+  // received message forever, looking "stuck" with no further sign of life.
+  // Surface it explicitly instead, and freeze the composer so nothing more
+  // gets typed into a socket that can no longer deliver it.
+  ws.onclose = () => {
+    sessionActive = false;
+    hideTyping();
+    addMsg('error', 'Connection to the server was lost. Reload the page to start a new session.');
+    input.disabled = true;
+    sendBtn.disabled = true;
+    stopBtn.disabled = true;
+    setSetupEnabled(false);
+  };
+
+  function loadConfig() {
+    const targetAppUrl = appUrlOverride.value.trim();
+    const sourceDirectory = sourceDirectoryOverride.value.trim();
+    const aiRunner = aiRunnerSelect.value;
+    const model = modelOverride.value.trim();
+    const effort = effortOverride.value;
+    const ollamaModel = ollamaModelOverride.value.trim();
+    const ollamaVisionMode = visionModeSelect.value.trim();
+    const ollamaVisionModel = visionModelOverride.value.trim();
+    const specialInstructionsValue = specialInstructions.value.trim();
+    const headless = headlessToggle.checked;
+    const allowQuestions = allowQuestionsToggle.checked;
+    setSetupEnabled(false);
+    showTyping();
+    ws.send(JSON.stringify({
+      type: 'init', targetAppUrl, sourceDirectory, aiRunner, model, effort, ollamaModel,
+      ollamaVisionMode, ollamaVisionModel,
+      specialInstructions: specialInstructionsValue, headless, allowQuestions,
+    }));
+  }
+
+  function stopSession() {
+    stopBtn.disabled = true;
+    ws.send(JSON.stringify({ type: 'stop' }));
+  }
+
+  // Persists the setup form's current values (blank fields become "no
+  // default, fall back to .env") to chat-ui-defaults.config.json — a
+  // local, gitignored file, never committed on the user's behalf.
+  function saveDefaults() {
+    const payload = {
+      targetAppUrl: appUrlOverride.value.trim(),
+      sourceDirectory: sourceDirectoryOverride.value.trim(),
+      aiRunner: aiRunnerSelect.value.trim(),
+      model: modelOverride.value.trim(),
+      effort: effortOverride.value.trim(),
+      ollamaModel: ollamaModelOverride.value.trim(),
+      ollamaVisionMode: visionModeSelect.value.trim(),
+      ollamaVisionModel: visionModelOverride.value.trim(),
+      headless: headlessToggle.checked,
+      allowQuestions: allowQuestionsToggle.checked,
+      specialInstructions: specialInstructions.value.trim(),
+      darkMode: document.body.classList.contains('dark'),
+    };
+    fetch('/config/defaults', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    })
+      .then(async (r) => {
+        const body = await r.json();
+        if (!r.ok) throw new Error(body.error || 'Save failed.');
+        addMsg('tool', 'Saved the current settings as the default for next time.');
+      })
+      .catch((e) => addMsg('error', `Could not save defaults: ${e.message}`));
+  }
+
+  // Wipes chat-ui-defaults.config.json, then reloads /config — applyConfig
+  // overwrites every field with the resulting .env/built-in defaults.
+  function resetDefaults() {
+    fetch('/config/defaults', { method: 'DELETE' })
+      .then(() => loadConfigFromServer())
+      .then(() => addMsg('tool', 'Defaults reset — the form now shows the .env/built-in defaults.'))
+      .catch(() => addMsg('error', 'Could not reset defaults.'));
+  }
+
+  loadConfigBtn.onclick = loadConfig;
+  saveDefaultsBtn.onclick = saveDefaults;
+  resetDefaultsBtn.onclick = resetDefaults;
+  stopBtn.onclick = stopSession;
+  for (const el of [appUrlOverride, sourceDirectoryOverride]) {
+    el.addEventListener('keydown', (e) => { if (e.key === 'Enter') loadConfig(); });
+  }
+
+  sendBtn.onclick = sendMessage;
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') sendMessage(); });
+
+  // True once a session is up and running (between 'ready' and 'stopped'),
+  // independent of input.disabled — which turn_done/sendMessage below also
+  // toggle while the session stays active, waiting on a reply.
+  let sessionActive = false;
+
+  function sendMessage() {
+    const text = input.value.trim();
+    if (!text) return;
+    addMsg('user', text);
+    ws.send(JSON.stringify({ type: 'message', text }));
+    input.value = '';
+    // Disabled until turn_done/error brings it back — otherwise nothing
+    // stops sending another message while the agent is still working
+    // through the previous one.
+    input.disabled = true;
+    sendBtn.disabled = true;
+    showTyping();
+  }
+
+  ws.onmessage = (event) => {
+    const data = JSON.parse(event.data);
+    switch (data.type) {
+      case 'ready':
+        outputPath = data.outputPath;
+        const visionDescription = data.aiRunner === 'ollama' && data.ollamaVisionMode !== 'off'
+          ? `, vision fallback: ${data.ollamaVisionModel} (${data.ollamaVisionMode})`
+          : '';
+        const runnerDescription = data.aiRunner === 'ollama'
+          ? `runner: ollama (${data.ollamaModel})${visionDescription}`
+          : `runner: claude, model: ${data.model}, effort: ${data.effort}`;
+        addMsg('tool',
+          `Ready. Target: ${data.targetAppUrl}, ${runnerDescription}, ` +
+          `exploration browser: ${data.headless ? 'headless' : 'headed'}, ` +
+          `questions: ${data.allowQuestions ? 'allowed' : 'disallowed — fully autonomous'}.`
+        );
+        for (const warning of data.pathWarnings ?? []) {
+          addMsg('error', warning);
+        }
+        sessionActive = true;
+        setup.hidden = true;
+        setupHints.forEach((el) => { el.hidden = true; });
+        stopBtn.hidden = false;
+        stopBtn.disabled = false;
+        // The server immediately follows 'ready' with a seed message so the
+        // agent introduces itself — that's a real turn already in flight,
+        // so keep the composer disabled and typing shown until its
+        // turn_done, instead of enabling input here and only then having
+        // the first reply arrive with no "loading" indication at all.
+        showTyping();
+        break;
+      case 'stopped':
+        sessionActive = false;
+        addMsg('tool', 'Stopped. Adjust settings above and press Load Configs to Chat to start a fresh session.');
+        input.disabled = true;
+        sendBtn.disabled = true;
+        stopBtn.hidden = true;
+        hideTyping();
+        status.hidden = true;
+        setup.hidden = false;
+        setupHints.forEach((el) => { el.hidden = false; });
+        setSetupEnabled(true);
+        break;
+      case 'status':
+        // "finished" is the one moment a passing file/test_run pair actually
+        // means something — replace the last draft notice with a final,
+        // unambiguous confirmation. "failed" still surfaces the last
+        // test_run so the user knows why, but never a "finished" checkmark:
+        // that draft never passed.
+        if (data.status === 'finished') {
+          if (pendingFileWritten) addMsg('file', `✔ Finalized ${outputPath}/${pendingFileWritten.relativePath} — passed verification.`);
+          if (pendingTestRun) addMsg('file', '✔ ' + pendingTestRun.summary);
+        } else if (data.status === 'failed' && pendingTestRun) {
+          addMsg('error', '✗ ' + pendingTestRun.summary);
+        }
+        if (data.status === 'finished' || data.status === 'failed') {
+          pendingFileWritten = null;
+          pendingTestRun = null;
+        }
+        showStatus(data.title, data.status);
+        break;
+      case 'test_run':
+        pendingTestRun = data;
+        break;
+      case 'assistant_text':
+        addMsg('assistant', data.text);
+        break;
+      case 'tool_call':
+        addMsg('tool', `→ ${data.name}(${JSON.stringify(data.input).slice(0, 120)})`);
+        break;
+      case 'file_written':
+        pendingFileWritten = data;
+        // Shown right away so the user sees progress, but explicitly framed
+        // as a draft — this write may still fail run_test_file and get
+        // rewritten in place, so it isn't the finished result yet.
+        addMsg('tool', `📝 Wrote a draft (not final): ${outputPath}/${data.relativePath}`);
+        break;
+      case 'turn_done':
+        hideTyping();
+        if (sessionActive) {
+          input.disabled = false;
+          sendBtn.disabled = false;
+        }
+        break;
+      case 'error':
+        hideTyping();
+        addMsg('error', `Error: ${data.message}`);
+        if (sessionActive) {
+          // Mid-session error (e.g. a failed tool call) — let the user keep
+          // chatting rather than stranding the input disabled forever.
+          input.disabled = false;
+          sendBtn.disabled = false;
+        } else {
+          // Load Configs to Chat failed before a session started — let the
+          // user fix the settings and retry.
+          setSetupEnabled(true);
+        }
+        break;
+    }
+  };
+</script>
+</body>
+</html>
