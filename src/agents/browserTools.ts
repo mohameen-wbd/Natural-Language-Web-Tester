@@ -22,7 +22,7 @@ function err(e: unknown) {
 // source of an arrow function as a string just yields the function object
 // itself (and `undefined` once serialized), never calls it. Building a real
 // function from the model-supplied source fixes that.
-function scriptToFunction(script: string): (...args: unknown[]) => unknown {
+export function scriptToFunction(script: string): (...args: unknown[]) => unknown {
   return new Function(`"use strict"; return (${script});`)() as (
     ...args: unknown[]
   ) => unknown;
@@ -54,7 +54,7 @@ const ACCESS_RESTRICTION_PHRASES = [
   "vpn or proxy detected",
 ];
 
-async function detectAccessRestriction(page: Page, status: number | undefined): Promise<string | null> {
+export async function detectAccessRestriction(page: Page, status: number | undefined): Promise<string | null> {
   let bodyText = "";
   try {
     bodyText = String(await page.evaluate(() => document.body?.innerText ?? "")).slice(0, 4000);
@@ -95,7 +95,7 @@ const CERTIFICATE_ERROR_PATTERNS = [
   "ssl_protocol_error",
 ];
 
-function isCertificateError(message: string): boolean {
+export function isCertificateError(message: string): boolean {
   const lower = message.toLowerCase();
   return CERTIFICATE_ERROR_PATTERNS.some((pattern) => lower.includes(pattern));
 }
@@ -119,7 +119,7 @@ const RESPONSE_FAILED_ERROR_PATTERNS = [
   "err_http2_protocol_error",
 ];
 
-function connectionErrorHint(message: string): string | null {
+export function connectionErrorHint(message: string): string | null {
   const lower = message.toLowerCase();
   if (UNREACHABLE_ERROR_PATTERNS.some((p) => lower.includes(p))) {
     return "This means nothing is listening at this address at all — the server genuinely isn't reachable.";

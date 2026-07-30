@@ -15,7 +15,7 @@ import { createDescribeScreenshotTool } from "./visionTools.js";
 // SDK handles for us via its own maxTurns.
 const MAX_TOOL_CALLS_PER_TURN = 60;
 
-function toOllamaTool(t: ToolDefinition<any>): OllamaTool {
+export function toOllamaTool(t: ToolDefinition<any>): OllamaTool {
   return {
     type: "function",
     function: {
@@ -35,7 +35,7 @@ function toOllamaTool(t: ToolDefinition<any>): OllamaTool {
 // plain string — most local models this app targets aren't vision models
 // anyway, so a short note in place of the image keeps the loop going
 // instead of erroring.
-function resultToText(result: { content: Array<{ type: string; text?: string }>; isError?: boolean }): string {
+export function resultToText(result: { content: Array<{ type: string; text?: string }>; isError?: boolean }): string {
   const parts = result.content.map((block) =>
     block.type === "text"
       ? (block.text ?? "")
@@ -273,7 +273,7 @@ export class TestsAuthorAgent_ollama {
   }
 }
 
-function describeOllamaError(e: unknown, model: string): string {
+export function describeOllamaError(e: unknown, model: string): string {
   const message = e instanceof Error ? e.message : String(e);
   const lower = message.toLowerCase();
   if (lower.includes("econnrefused") || lower.includes("fetch failed")) {

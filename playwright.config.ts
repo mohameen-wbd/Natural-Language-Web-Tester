@@ -4,6 +4,14 @@ import { TARGET_APP_URL } from "./src/config.js";
 
 export default defineConfig({
   testDir: ".",
+  // Playwright's default testMatch also claims "*.test.ts", which would sweep
+  // up this repo's own Vitest unit tests (src/**/*.test.ts) and fail trying to
+  // run them under the wrong runner. Every real Playwright test here — every
+  // generated flow (write_test_file only accepts ".spec.ts"; see
+  // validateSpecFilename) and direct mode's hand-written ones — uses
+  // ".spec.ts", so matching only that keeps the two suites cleanly separate:
+  // `npm test` runs the unit tests, `npx playwright test` runs the e2e ones.
+  testMatch: "**/*.spec.ts",
   // Playwright's default file discovery walks the tree, skips node_modules,
   // and (when no explicit testDir is set) also silently skips anything
   // matched by a .gitignore rule. Generated flows live under generated/,

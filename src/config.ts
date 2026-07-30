@@ -21,14 +21,14 @@ dotenv.config({ path: path.resolve(process.cwd(), ".secret.env"), override: true
 const sourceCodeDirectory =
   process.env.NL_WEBT_TARGET_APP_SOURCE_CODE_DIRECTORY?.trim();
 
-function parsePort(value: string | undefined, fallback: number): number {
+export function parsePort(value: string | undefined, fallback: number): number {
   const parsed = Number(value?.trim());
   return Number.isInteger(parsed) && parsed > 0 && parsed < 65536
     ? parsed
     : fallback;
 }
 
-function parsePositiveInt(value: string | undefined, fallback: number): number {
+export function parsePositiveInt(value: string | undefined, fallback: number): number {
   const parsed = Number(value?.trim());
   return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
 }
@@ -40,7 +40,7 @@ export function isValidEffort(value: string): value is EffortLevel {
   return (EFFORT_LEVELS as readonly string[]).includes(value);
 }
 
-function parseEffort(value: string | undefined, fallback: EffortLevel): EffortLevel {
+export function parseEffort(value: string | undefined, fallback: EffortLevel): EffortLevel {
   const trimmed = value?.trim().toLowerCase();
   return trimmed && isValidEffort(trimmed) ? trimmed : fallback;
 }
@@ -56,7 +56,7 @@ export function isValidAiRunner(value: string): value is AiRunner {
   return (AI_RUNNERS as readonly string[]).includes(value);
 }
 
-function parseAiRunner(value: string | undefined, fallback: AiRunner): AiRunner {
+export function parseAiRunner(value: string | undefined, fallback: AiRunner): AiRunner {
   const trimmed = value?.trim().toLowerCase();
   return trimmed && isValidAiRunner(trimmed) ? trimmed : fallback;
 }
@@ -68,7 +68,7 @@ const WEB_URL_PROTOCOLS = new Set(["http:", "https:"]);
 // bare "word:port" satisfies the generic <scheme>:<opaque-path> grammar.
 // Restricting to http(s) protocols catches that case (and anything else
 // that isn't actually web-navigable) instead of silently accepting it.
-function asWebUrl(candidate: string): string | undefined {
+export function asWebUrl(candidate: string): string | undefined {
   try {
     const url = new URL(candidate);
     return WEB_URL_PROTOCOLS.has(url.protocol) ? candidate : undefined;
@@ -130,7 +130,7 @@ export function isValidOllamaVisionMode(value: string): value is OllamaVisionMod
   return (OLLAMA_VISION_MODES as readonly string[]).includes(value);
 }
 
-function parseOllamaVisionMode(value: string | undefined, fallback: OllamaVisionMode): OllamaVisionMode {
+export function parseOllamaVisionMode(value: string | undefined, fallback: OllamaVisionMode): OllamaVisionMode {
   const trimmed = value?.trim().toLowerCase();
   return trimmed && isValidOllamaVisionMode(trimmed) ? trimmed : fallback;
 }

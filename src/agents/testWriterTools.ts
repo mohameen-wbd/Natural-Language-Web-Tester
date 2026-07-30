@@ -11,15 +11,18 @@ import type { BrowserSession } from "./browserTools.js";
 
 const TEST_RUN_TIMEOUT_MS = 120_000;
 
-function err(e: unknown) {
-  const message = e instanceof Error ? e.message : String(e);
+function errText(message: string) {
   return {
     content: [{ type: "text" as const, text: `Error: ${message}` }],
     isError: true,
   };
 }
 
-function stripAnsi(text: string): string {
+function err(e: unknown) {
+  return errText(e instanceof Error ? e.message : String(e));
+}
+
+export function stripAnsi(text: string): string {
   // eslint-disable-next-line no-control-regex
   return text.replace(/\x1b\[[0-9;]*m/g, "");
 }
@@ -72,7 +75,7 @@ interface PlaywrightJsonReport {
   stats?: { expected?: number; unexpected?: number; skipped?: number; flaky?: number };
 }
 
-function summarizePlaywrightReport(
+export function summarizePlaywrightReport(
   raw: string,
   relativePath: string
 ): { passed: boolean; summary: string } {
@@ -127,7 +130,7 @@ function summarizePlaywrightReport(
 // "<year>-<month>-<day>-<hour>-<minute>", e.g. "2026-07-16-12-05". Local
 // time, human-readable rather than an ISO/epoch stamp, since this is meant
 // to be skimmed in a file listing.
-function formatTimestamp(date: Date): string {
+export function formatTimestamp(date: Date): string {
   const pad = (n: number) => String(n).padStart(2, "0");
   return [
     date.getFullYear(),
@@ -144,7 +147,7 @@ function formatTimestamp(date: Date): string {
 // "unknown-host" when there's no URL at all (direct mode with no
 // NL_WEBT_TARGET_APP_URL set) rather than erroring — the folder is still
 // useful without it, just less specific.
-function slugifyHost(url: string | undefined): string {
+export function slugifyHost(url: string | undefined): string {
   if (!url) return "unknown-host";
   let host: string;
   try {
@@ -177,7 +180,7 @@ type FilenameValidation =
 // and all fail the exact same way goto() does once baseURL isn't set.
 // Deliberately narrow — it only rewrites a plain quoted string literal, so
 // it can't mangle template literals, extra args, or other option objects.
-function rewriteRelativeUrls(code: string, baseUrl: string): string {
+export function rewriteRelativeUrls(code: string, baseUrl: string): string {
   const base = baseUrl.replace(/\/+$/, "");
   return code.replace(
     /\.(goto|waitForURL|toHaveURL)\(\s*(['"])\/([^'"]*)\2/g,
@@ -189,7 +192,7 @@ function rewriteRelativeUrls(code: string, baseUrl: string): string {
 // Rejects path segments (no escaping OUTPUT_DIR) and enforces the .spec.ts
 // convention; derives a filesystem-safe slug from the stem for the flow's
 // dated subfolder name.
-function validateSpecFilename(filename: string): FilenameValidation {
+export function validateSpecFilename(filename: string): FilenameValidation {
   const basename = path.basename(filename);
   if (basename !== filename) {
     return { ok: false, error: `"${filename}" must be a plain filename with no path segments.` };
@@ -251,6 +254,31 @@ export class TestWriterTools {
     this.sessionDirName = `${slugifyHost(targetAppUrl ?? TARGET_APP_URL)}-${formatTimestamp(new Date())}`;
   }
 
+  // Shared by write_report_file and write_screenshot: both write a supporting
+  // artifact into the current flow's folder, so both need the same "does a
+  // flow exist yet" and "is this a plain filename" checks and the same path
+  // construction. Returns the resolved paths, or the message to hand back to
+  // the model.
+  private resolveFlowArtifact(
+    filename: string
+  ):
+    | { ok: true; basename: string; flowDir: string; relativePath: string }
+    | { ok: false; error: string } {
+    if (!this.lastFlowSlug) {
+      return { ok: false, error: "call write_test_file first — no flow folder exists yet." };
+    }
+    const basename = path.basename(filename);
+    if (basename !== filename) {
+      return { ok: false, error: `"${filename}" must be a plain filename with no path segments.` };
+    }
+    return {
+      ok: true,
+      basename,
+      flowDir: path.join(OUTPUT_DIR, this.sessionDirName, this.lastFlowSlug),
+      relativePath: path.join(this.sessionDirName, this.lastFlowSlug, basename),
+    };
+  }
+
   // The explicit return type (rather than a narrower inferred union) is what
   // lets createSdkMcpServer() below accept this array — see the comment on
   // ToolDefinition in toolDefinition.ts.
@@ -272,12 +300,7 @@ export class TestWriterTools {
       },
       async ({ filename, code }) => {
         const validated = validateSpecFilename(filename);
-        if (!validated.ok) {
-          return {
-            content: [{ type: "text" as const, text: `Error: ${validated.error}` }],
-            isError: true,
-          };
-        }
+        if (!validated.ok) return errText(validated.error);
         let flowSlug = this.flowDirsByFilename.get(validated.basename);
         if (!flowSlug) {
           // Retries of this same filename reuse it (the map lookup above);
@@ -324,24 +347,11 @@ export class TestWriterTools {
         content: z.string(),
       },
       async ({ filename, content }) => {
-        if (!this.lastFlowSlug) {
-          return {
-            content: [{ type: "text" as const, text: "Error: call write_test_file first — no flow folder exists yet." }],
-            isError: true,
-          };
-        }
-        const basename = path.basename(filename);
-        if (basename !== filename) {
-          return {
-            content: [{ type: "text" as const, text: `Error: "${filename}" must be a plain filename with no path segments.` }],
-            isError: true,
-          };
-        }
-        const flowDir = path.join(OUTPUT_DIR, this.sessionDirName, this.lastFlowSlug);
-        await fs.mkdir(flowDir, { recursive: true });
-        await fs.writeFile(path.join(flowDir, basename), content, "utf-8");
-        const relativePath = path.join(this.sessionDirName, this.lastFlowSlug, basename);
-        return { content: [{ type: "text" as const, text: `Wrote ${relativePath}.` }] };
+        const resolved = this.resolveFlowArtifact(filename);
+        if (!resolved.ok) return errText(resolved.error);
+        await fs.mkdir(resolved.flowDir, { recursive: true });
+        await fs.writeFile(path.join(resolved.flowDir, resolved.basename), content, "utf-8");
+        return { content: [{ type: "text" as const, text: `Wrote ${resolved.relativePath}.` }] };
       }
     );
 
@@ -366,42 +376,29 @@ export class TestWriterTools {
       },
       async ({ filename, selector, fullPage }) => {
         if (!this.browserSession) {
-          return {
-            content: [{ type: "text" as const, text: "Error: no browser session is available to capture a screenshot from." }],
-            isError: true,
-          };
+          return errText("no browser session is available to capture a screenshot from.");
         }
-        if (!this.lastFlowSlug) {
-          return {
-            content: [{ type: "text" as const, text: "Error: call write_test_file first — no flow folder exists yet." }],
-            isError: true,
-          };
-        }
-        const basename = path.basename(filename);
-        if (basename !== filename) {
-          return {
-            content: [{ type: "text" as const, text: `Error: "${filename}" must be a plain filename with no path segments.` }],
-            isError: true,
-          };
-        }
-        if (!basename.toLowerCase().endsWith(".png")) {
-          return {
-            content: [{ type: "text" as const, text: `Error: "${filename}" must end in ".png".` }],
-            isError: true,
-          };
+        const resolved = this.resolveFlowArtifact(filename);
+        if (!resolved.ok) return errText(resolved.error);
+        if (!resolved.basename.toLowerCase().endsWith(".png")) {
+          return errText(`"${filename}" must end in ".png".`);
         }
         try {
           const imageBase64 = await this.browserSession.captureScreenshotBase64({ selector, fullPage });
-          const flowDir = path.join(OUTPUT_DIR, this.sessionDirName, this.lastFlowSlug);
-          await fs.mkdir(flowDir, { recursive: true });
-          await fs.writeFile(path.join(flowDir, basename), Buffer.from(imageBase64, "base64"));
-          const relativePath = path.join(this.sessionDirName, this.lastFlowSlug, basename);
-          this.onEvent({ type: "file_written", filename: basename, relativePath });
+          await fs.mkdir(resolved.flowDir, { recursive: true });
+          await fs.writeFile(path.join(resolved.flowDir, resolved.basename), Buffer.from(imageBase64, "base64"));
+          // Deliberately no "file_written" event, matching write_report_file:
+          // the frontend keeps only the LAST file_written and, on
+          // report_status "finished", announces it as the file that passed
+          // verification. Emitting one here would overwrite the spec's event
+          // and credit a screenshot with the passing test run.
           return {
             content: [
               {
                 type: "text" as const,
-                text: `Wrote ${relativePath}. Reference it from a report with ![alt text](${basename}).`,
+                text:
+                  `Wrote ${resolved.relativePath}. Reference it from a report with ` +
+                  `![alt text](${resolved.basename}).`,
               },
             ],
           };
@@ -453,10 +450,7 @@ export class TestWriterTools {
       async ({ relativePath }) => {
         const absolutePath = path.resolve(OUTPUT_DIR, relativePath);
         if (absolutePath !== OUTPUT_DIR && !absolutePath.startsWith(OUTPUT_DIR + path.sep)) {
-          return {
-            content: [{ type: "text" as const, text: "Error: relativePath must stay inside the output directory." }],
-            isError: true,
-          };
+          return errText("relativePath must stay inside the output directory.");
         }
         const rootRelativePath = path.join(OUTPUT_PATH, relativePath);
         // Overrides just this one env var for the spawned CLI process so
