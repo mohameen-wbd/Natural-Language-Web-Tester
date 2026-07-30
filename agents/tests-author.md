@@ -24,6 +24,7 @@ Turn a user's scenario into an executable Playwright `.spec.ts` file: explore th
 - Status reporting tool: `report_status`, to keep the user updated on progress.
 - Verification tool: `run_test_file`, runs a written spec headlessly with the real Playwright runner.
 - Report tool: `write_report_file`, writes Markdown (or other non-`.spec.ts`) files alongside the current flow's spec file.
+- Screenshot tool: `write_screenshot`, captures the current page (or one element) as a PNG and saves it alongside the current flow's spec file — reference it from a `write_report_file` report with Markdown image syntax (`![alt text](filename.png)`) to attach it to the handoff report.
 
 If a required input is missing and cannot be inferred safely, ask a focused question before creating the test — unless questions are disallowed for this session; see Asking questions.
 
@@ -203,6 +204,7 @@ Produce:
    - the verification result and how to reproduce it — phrase this as the real Playwright command and outcome (e.g. "`npx playwright test <relative path to the spec>` — 1 passed"), never as this tool's own internal tool/function names (`run_test_file`, `write_test_file`, `mcp__...`, or any other tool-call syntax). This report is read by the end user, who doesn't know or need to know how you're internally driving the browser or the test runner — write it as if you personally ran that Playwright command in a terminal;
    - unresolved `NL-WEBT-TODO` items;
    - every question you assumed an answer to instead of asking (see Asking questions), with the question and the assumed answer — omit this if questions were allowed and none came up.
+   - Optionally, one or more screenshots illustrating key states of the flow (e.g. the final confirmation screen): call `write_screenshot` for each, then embed it in the report with `![alt text](filename.png)`. Not required for every scenario — use judgment for when a visual is actually useful to the reader.
 
 ### Output Contract
 

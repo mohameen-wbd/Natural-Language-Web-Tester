@@ -67,7 +67,7 @@ export class TestsAuthorAgent_claude {
         this.browserSession.dispose().catch(() => {});
       }
       this.onEvent(e);
-    }, targetAppUrl);
+    }, targetAppUrl, this.browserSession);
   }
 
   async loop() {

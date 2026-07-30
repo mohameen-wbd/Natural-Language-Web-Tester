@@ -108,7 +108,7 @@ export class TestsAuthorAgent_ollama {
         this.browserSession.dispose().catch(() => {});
       }
       this.onEvent(e);
-    }, targetAppUrl);
+    }, targetAppUrl, this.browserSession);
   }
 
   async start() {

@@ -25,7 +25,7 @@ function logEvent(event: AgentEvent) {
 const headless = process.env.NL_WEBT_HEADLESS !== "false";
 
 const browserSession = new BrowserSession(headless);
-const testWriterTools = new TestWriterTools(logEvent);
+const testWriterTools = new TestWriterTools(logEvent, undefined, browserSession);
 
 const { instance: server } = createSdkMcpServer({
   name: "nl-webt",

@@ -7,6 +7,7 @@ import path from "node:path";
 import { execFile } from "node:child_process";
 import { createRequire } from "node:module";
 import { OUTPUT_DIR, OUTPUT_PATH, TARGET_APP_URL } from "../config.js";
+import type { BrowserSession } from "./browserTools.js";
 
 const TEST_RUN_TIMEOUT_MS = 120_000;
 
@@ -206,12 +207,13 @@ function validateSpecFilename(filename: string): FilenameValidation {
 }
 
 /**
- * The `write_test_file` / `write_report_file` / `report_status` / `run_test_file`
- * tools, independent of any particular MCP transport. `getTools()` returns the
- * raw tool list so callers can register them under any `createSdkMcpServer`
- * (the chat server keeps them as their own named "test-writer" server via
- * `buildMcpServer()`; the standalone stdio server in `src/mcpServer.ts` merges
- * them into one combined server alongside the browser tools instead).
+ * The `write_test_file` / `write_report_file` / `write_screenshot` /
+ * `report_status` / `run_test_file` tools, independent of any particular MCP
+ * transport. `getTools()` returns the raw tool list so callers can register
+ * them under any `createSdkMcpServer` (the chat server keeps them as their
+ * own named "test-writer" server via `buildMcpServer()`; the standalone
+ * stdio server in `src/mcpServer.ts` merges them into one combined server
+ * alongside the browser tools instead).
  */
 export class TestWriterTools {
   private onEvent: (e: AgentEvent) => void;
@@ -220,6 +222,11 @@ export class TestWriterTools {
   // run_test_file's spawned CLI process just inherits the ambient
   // NL_WEBT_TARGET_APP_URL from .env as-is.
   private targetAppUrl?: string;
+  // Shared with the caller's own `browser` tool server — write_screenshot
+  // reuses its existing page/context rather than owning a second browser,
+  // so a screenshot always reflects whatever state exploration left the
+  // page in.
+  private browserSession?: BrowserSession;
   // One folder per session — "<host>-<year>-<month>-<day>-<hour>-<minute>"
   // — computed once so every flow tested against the same target in this
   // session lands together, instead of each flow getting its own
@@ -235,9 +242,10 @@ export class TestWriterTools {
   private usedFlowSlugs = new Set<string>();
   private lastFlowSlug?: string;
 
-  constructor(onEvent: (e: AgentEvent) => void, targetAppUrl?: string) {
+  constructor(onEvent: (e: AgentEvent) => void, targetAppUrl?: string, browserSession?: BrowserSession) {
     this.onEvent = onEvent;
     this.targetAppUrl = targetAppUrl;
+    this.browserSession = browserSession;
     // Falls back to the ambient NL_WEBT_TARGET_APP_URL from .env in direct
     // mode, where no per-session targetAppUrl is passed in at all.
     this.sessionDirName = `${slugifyHost(targetAppUrl ?? TARGET_APP_URL)}-${formatTimestamp(new Date())}`;
@@ -337,6 +345,72 @@ export class TestWriterTools {
       }
     );
 
+    const writeScreenshot = tool(
+      "write_screenshot",
+      "Capture a PNG screenshot of the current page (or one element) and save it as a file " +
+        "alongside the most recently written test flow's spec file, next to any write_report_file " +
+        "report. Call write_test_file at least once first. Reference the saved file from a " +
+        "write_report_file report with Markdown image syntax, e.g. ![alt text](filename.png), so " +
+        "it renders as an attachment in the handoff report. Do not include any path segments in " +
+        "filename.",
+      {
+        filename: z.string().describe("e.g. checkout-confirmation.png — must end in \".png\""),
+        selector: z
+          .string()
+          .optional()
+          .describe("Limit the screenshot to one element instead of the whole viewport."),
+        fullPage: z
+          .boolean()
+          .optional()
+          .describe("Capture the full scrollable page instead of just the viewport. Ignored if selector is set. Default false."),
+      },
+      async ({ filename, selector, fullPage }) => {
+        if (!this.browserSession) {
+          return {
+            content: [{ type: "text" as const, text: "Error: no browser session is available to capture a screenshot from." }],
+            isError: true,
+          };
+        }
+        if (!this.lastFlowSlug) {
+          return {
+            content: [{ type: "text" as const, text: "Error: call write_test_file first — no flow folder exists yet." }],
+            isError: true,
+          };
+        }
+        const basename = path.basename(filename);
+        if (basename !== filename) {
+          return {
+            content: [{ type: "text" as const, text: `Error: "${filename}" must be a plain filename with no path segments.` }],
+            isError: true,
+          };
+        }
+        if (!basename.toLowerCase().endsWith(".png")) {
+          return {
+            content: [{ type: "text" as const, text: `Error: "${filename}" must end in ".png".` }],
+            isError: true,
+          };
+        }
+        try {
+          const imageBase64 = await this.browserSession.captureScreenshotBase64({ selector, fullPage });
+          const flowDir = path.join(OUTPUT_DIR, this.sessionDirName, this.lastFlowSlug);
+          await fs.mkdir(flowDir, { recursive: true });
+          await fs.writeFile(path.join(flowDir, basename), Buffer.from(imageBase64, "base64"));
+          const relativePath = path.join(this.sessionDirName, this.lastFlowSlug, basename);
+          this.onEvent({ type: "file_written", filename: basename, relativePath });
+          return {
+            content: [
+              {
+                type: "text" as const,
+                text: `Wrote ${relativePath}. Reference it from a report with ![alt text](${basename}).`,
+              },
+            ],
+          };
+        } catch (e) {
+          return err(e);
+        }
+      }
+    );
+
     const reportStatus = tool(
       "report_status",
       "Report what scenario you're working on and its current phase. This is the only reliable " +
@@ -348,6 +422,15 @@ export class TestWriterTools {
         status: z.enum(["exploring", "verifying", "finished", "failed"]),
       },
       async ({ title, status }) => {
+        // "exploring" marks the start of a new scenario (see the workflow in
+        // agents/tests-author.md — it's always the first tool call for one).
+        // Clearing lastFlowSlug here closes a real gap: without it, calling
+        // write_screenshot or write_report_file before this scenario's own
+        // write_test_file wouldn't error at all — it would silently succeed
+        // into the PREVIOUS scenario's still-set flow folder instead of this
+        // one's, since the "call write_test_file first" guard only checks
+        // for undefined, not staleness.
+        if (status === "exploring") this.lastFlowSlug = undefined;
         this.onEvent({ type: "status", title, status });
         return { content: [{ type: "text" as const, text: `Status set to ${status}: ${title}` }] };
       }
@@ -394,7 +477,7 @@ export class TestWriterTools {
       }
     );
 
-    return [writeTestFile, writeReportFile, reportStatus, runTestFile];
+    return [writeTestFile, writeReportFile, writeScreenshot, reportStatus, runTestFile];
   }
 
   buildMcpServer() {
