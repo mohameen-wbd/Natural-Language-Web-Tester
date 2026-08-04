@@ -49,6 +49,16 @@ export function OrdersPage() {
                   <Text size="2">
                     {order.items.map((i) => `${i.quantity}× ${i.name}`).join(", ")}
                   </Text>
+                  {/* Genuinely opens a second tab — /invoice/:orderId is a
+                      standalone page with no nav bar. */}
+                  <a
+                    href={`/invoice/${order.id}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    data-testid={`order-invoice-link-${order.id}`}
+                  >
+                    View printable invoice
+                  </a>
                 </Flex>
                 <Flex direction="column" align="end" gap="1">
                   <Badge color={STATUS_COLOR[order.status]} data-testid={`order-status-${order.id}`}>

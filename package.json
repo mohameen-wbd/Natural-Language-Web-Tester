@@ -6,12 +6,13 @@
   "type": "module",
   "scripts": {
     "dev": "tsx watch src/chat/server.ts",
-    "build": "tsc",
+    "build": "tsc && mkdir -p dist/chat/frontend && cp src/chat/frontend/index.html dist/chat/frontend/",
     "start": "node dist/chat/server.js",
     "mcp-server": "tsx src/mcpServer.ts",
     "test": "vitest run",
     "test:watch": "vitest",
-    "test:coverage": "vitest run --coverage"
+    "test:coverage": "vitest run --coverage",
+    "eval": "tsx src/eval/runEval.ts"
   },
   "repository": {
     "type": "git",

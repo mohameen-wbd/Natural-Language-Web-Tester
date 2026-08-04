@@ -90,6 +90,43 @@ export function parseTargetAppUrl(value: string | undefined): string | undefined
 }
 
 export const NL_WEBT_CONFIG = nlWebtConfig;
+
+// Which post-authoring phases run after a scenario's spec passes. Each is a
+// separate agent persona (agents/tests-reviewer.md, reporter.md,
+// recommender.md) rather than more work for the tests author, so each gets a
+// clean context and a narrowed toolset. Toggled per session from the chat UI,
+// defaulting to nl-webt.config.json's `pipeline.*.enabled`.
+export interface PipelineToggles {
+  review: boolean;
+  report: boolean;
+  recommend: boolean;
+}
+
+export const PIPELINE_PHASES = ["review", "report", "recommend"] as const;
+export type PipelinePhase = (typeof PIPELINE_PHASES)[number];
+
+// The agent definition file backing each phase. Loaded by whichever runner is
+// active: the Claude runner registers them as real SDK subagents, while the
+// Ollama runner replays them through the one loaded model, one phase at a
+// time (see runPipelinePhases in testsAuthorAgent_ollama.ts).
+export const PIPELINE_PHASE_PROMPTS: Record<PipelinePhase, string> = {
+  review: "agents/tests-reviewer.md",
+  report: "agents/reporter.md",
+  recommend: "agents/recommender.md",
+};
+
+export const PIPELINE_DEFAULTS: PipelineToggles = {
+  review: nlWebtConfig.pipeline.review.enabled,
+  report: nlWebtConfig.pipeline.report.enabled,
+  recommend: nlWebtConfig.pipeline.recommend.enabled,
+};
+
+// Nothing in this app can answer an interactive permission prompt, and the
+// pipeline phases are pure post-processing — so an unknown phase name is a
+// programming error worth failing loudly on rather than silently skipping.
+export function isPipelinePhase(value: string): value is PipelinePhase {
+  return (PIPELINE_PHASES as readonly string[]).includes(value);
+}
 // Fixed by design, not user-configurable: every generated test gets its own
 // "<slug>-<year-month-day-hour-minute>" subfolder under here (created by
 // write_test_file in testsAuthorAgent_claude.ts), so there's no single flat

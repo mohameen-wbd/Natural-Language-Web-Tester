@@ -172,6 +172,11 @@
       <label class="checkbox"><input type="checkbox" id="headlessToggle" disabled /> Headless exploration browser</label>
       <label class="checkbox"><input type="checkbox" id="allowQuestionsToggle" disabled /> Allow the AI to ask me questions</label>
     </div>
+    <div class="setup-row">
+      <label class="checkbox"><input type="checkbox" id="reviewToggle" disabled /> Review generated tests</label>
+      <label class="checkbox"><input type="checkbox" id="reportToggle" disabled /> Report on test runs</label>
+      <label class="checkbox"><input type="checkbox" id="recommendToggle" disabled /> Recommend improvements</label>
+    </div>
     <div class="setup-row setup-buttons">
       <button id="loadConfigBtn" disabled>Load Configs to Chat</button>
       <span class="setup-buttons-gap"></span>
@@ -183,6 +188,7 @@
   <div class="setup-hint">"Save as default" persists the settings above locally for next time; "Reset defaults" clears them.</div>
   <div class="setup-hint">Uncheck "headless" to watch the agent explore the app live in a visible browser window.</div>
   <div class="setup-hint">Uncheck "ask me questions" to make the agent fully autonomous — it'll assume an answer and document it instead of pausing for a reply.</div>
+  <div class="setup-hint">"Review", "report" and "recommend" are extra agent passes that only run once a spec has passed verification — each one costs additional time and tokens.</div>
   <div class="setup-hint">Ollama runs fully locally against a model you've already pulled — make sure "ollama serve" is running and the model supports tool calling (not every model does; the dropdown only lists what "ollama list" reports installed).</div>
   <div class="setup-hint">Vision fallback (Ollama only) hands screenshots to a second, vision-capable model for elements the accessibility tree can't describe (icon-only buttons, canvases, custom widgets). "Parallel" keeps both models loaded; "one-at-a-time" unloads whichever isn't in use, trading latency for GPU/RAM headroom on weaker machines. Leave it "off" to skip it entirely.</div>
   <div id="status" hidden></div>
@@ -226,6 +232,9 @@
   const specialInstructions = document.getElementById('specialInstructions');
   const headlessToggle = document.getElementById('headlessToggle');
   const allowQuestionsToggle = document.getElementById('allowQuestionsToggle');
+  const reviewToggle = document.getElementById('reviewToggle');
+  const reportToggle = document.getElementById('reportToggle');
+  const recommendToggle = document.getElementById('recommendToggle');
   const loadConfigBtn = document.getElementById('loadConfigBtn');
   const saveDefaultsBtn = document.getElementById('saveDefaultsBtn');
   const resetDefaultsBtn = document.getElementById('resetDefaultsBtn');
@@ -233,7 +242,8 @@
   const setupInputs = [
     appUrlOverride, sourceDirectoryOverride, aiRunnerSelect, modelOverride, effortOverride,
     ollamaModelOverride, visionModeSelect, visionModelOverride, specialInstructions,
-    headlessToggle, allowQuestionsToggle, loadConfigBtn, saveDefaultsBtn, resetDefaultsBtn,
+    headlessToggle, allowQuestionsToggle, reviewToggle, reportToggle, recommendToggle,
+    loadConfigBtn, saveDefaultsBtn, resetDefaultsBtn,
   ];
 
   // Purely cosmetic, so unlike the rest of the setup form it applies
@@ -277,6 +287,7 @@
   function applyConfig({
     defaultModel, defaultEffort, effortLevels, defaultSourceDirectory, defaultTargetAppUrl, models,
     defaultHeadless, defaultAllowQuestions, defaultSpecialInstructions,
+    defaultReviewEnabled, defaultReportEnabled, defaultRecommendEnabled,
     defaultAiRunner, defaultOllamaModel, ollamaModels,
     defaultOllamaVisionMode, defaultOllamaVisionModel, defaultDarkMode,
   }) {
@@ -288,6 +299,9 @@
 
     headlessToggle.checked = defaultHeadless;
     allowQuestionsToggle.checked = defaultAllowQuestions;
+    reviewToggle.checked = defaultReviewEnabled;
+    reportToggle.checked = defaultReportEnabled;
+    recommendToggle.checked = defaultRecommendEnabled;
     specialInstructions.value = defaultSpecialInstructions ?? '';
 
     aiRunnerSelect.value = defaultAiRunner ?? 'claude';
@@ -316,7 +330,10 @@
     }
 
     effortOverride.innerHTML = '';
-    for (const level of effortLevels) {
+    // ?? [] for the same reason as models/ollamaModels above: a /config
+    // response missing this field would otherwise throw here, half-way
+    // through populating the form, leaving every field below it untouched.
+    for (const level of effortLevels ?? []) {
       const opt = document.createElement('option');
       opt.value = level;
       opt.textContent = `Effort: ${level}`;
@@ -417,10 +434,15 @@
 
   const STATUS_ICONS = { exploring: '🔍', verifying: '🧪', finished: '✅', failed: '❌' };
   function showStatus(title, statusValue) {
+    // ws.onmessage has no try/catch around it, so a status event that arrives
+    // without a (string) status would throw on .charAt below and take the
+    // whole event down silently — leaving the banner showing the *previous*
+    // phase as though nothing had changed. Fall back to a neutral label.
+    const value = typeof statusValue === 'string' && statusValue ? statusValue : 'unknown';
     status.hidden = false;
-    status.className = statusValue;
-    const icon = STATUS_ICONS[statusValue] ?? '•';
-    const label = statusValue.charAt(0).toUpperCase() + statusValue.slice(1);
+    status.className = value;
+    const icon = STATUS_ICONS[value] ?? '•';
+    const label = value.charAt(0).toUpperCase() + value.slice(1);
     status.textContent = `${icon} ${label}: ${title}`;
   }
 
@@ -462,18 +484,34 @@
     const specialInstructionsValue = specialInstructions.value.trim();
     const headless = headlessToggle.checked;
     const allowQuestions = allowQuestionsToggle.checked;
+    const reviewEnabled = reviewToggle.checked;
+    const reportEnabled = reportToggle.checked;
+    const recommendEnabled = recommendToggle.checked;
     setSetupEnabled(false);
     showTyping();
     ws.send(JSON.stringify({
       type: 'init', targetAppUrl, sourceDirectory, aiRunner, model, effort, ollamaModel,
       ollamaVisionMode, ollamaVisionModel,
       specialInstructions: specialInstructionsValue, headless, allowQuestions,
+      reviewEnabled, reportEnabled, recommendEnabled,
     }));
   }
 
   function stopSession() {
     stopBtn.disabled = true;
     ws.send(JSON.stringify({ type: 'stop' }));
+  }
+
+  // Only our own handlers answer with {error}; express's default error
+  // handler (and anything in front of it, like a proxy) answers with HTML, so
+  // the JSON parse has to be allowed to fail without masking the real status —
+  // otherwise a genuine 500 surfaces to the user as "Unexpected token '<'".
+  async function readErrorMessage(r, fallback) {
+    try {
+      const body = await r.json();
+      if (body && body.error) return body.error;
+    } catch {}
+    return `${fallback} (HTTP ${r.status})`;
   }
 
   // Persists the setup form's current values (blank fields become "no
@@ -492,6 +530,9 @@
       headless: headlessToggle.checked,
       allowQuestions: allowQuestionsToggle.checked,
       specialInstructions: specialInstructions.value.trim(),
+      reviewEnabled: reviewToggle.checked,
+      reportEnabled: reportToggle.checked,
+      recommendEnabled: recommendToggle.checked,
       darkMode: document.body.classList.contains('dark'),
     };
     fetch('/config/defaults', {
@@ -500,8 +541,10 @@
       body: JSON.stringify(payload),
     })
       .then(async (r) => {
-        const body = await r.json();
-        if (!r.ok) throw new Error(body.error || 'Save failed.');
+        // Status first, body second: parsing before this check meant a
+        // non-JSON error response threw a parse error that replaced the actual
+        // reason the save failed.
+        if (!r.ok) throw new Error(await readErrorMessage(r, 'Save failed.'));
         addMsg('tool', 'Saved the current settings as the default for next time.');
       })
       .catch((e) => addMsg('error', `Could not save defaults: ${e.message}`));
@@ -511,9 +554,16 @@
   // overwrites every field with the resulting .env/built-in defaults.
   function resetDefaults() {
     fetch('/config/defaults', { method: 'DELETE' })
+      .then(async (r) => {
+        // fetch only rejects on a network-level failure, never on an error
+        // status — without this check a 500 (e.g. the defaults file couldn't
+        // be deleted) still reported "Defaults reset", leaving the user
+        // believing their saved settings were gone when they weren't.
+        if (!r.ok) throw new Error(await readErrorMessage(r, 'Reset failed.'));
+      })
       .then(() => loadConfigFromServer())
       .then(() => addMsg('tool', 'Defaults reset — the form now shows the .env/built-in defaults.'))
-      .catch(() => addMsg('error', 'Could not reset defaults.'));
+      .catch((e) => addMsg('error', `Could not reset defaults: ${e.message}`));
   }
 
   loadConfigBtn.onclick = loadConfig;
@@ -551,6 +601,12 @@
     switch (data.type) {
       case 'ready':
         outputPath = data.outputPath;
+        // A fresh session inherits nothing from the last one — reset here
+        // too (not just in 'stopped' below) in case a session ends any other
+        // way (a dropped connection, a server-side error) without ever
+        // reaching 'stopped'.
+        pendingFileWritten = null;
+        pendingTestRun = null;
         const visionDescription = data.aiRunner === 'ollama' && data.ollamaVisionMode !== 'off'
           ? `, vision fallback: ${data.ollamaVisionModel} (${data.ollamaVisionMode})`
           : '';
@@ -579,6 +635,11 @@
         break;
       case 'stopped':
         sessionActive = false;
+        // Same reasoning as the 'ready' case above: stopping mid-fix-up
+        // leaves a draft's data sitting here that must not survive into
+        // whatever session comes next.
+        pendingFileWritten = null;
+        pendingTestRun = null;
         addMsg('tool', 'Stopped. Adjust settings above and press Load Configs to Chat to start a fresh session.');
         input.disabled = true;
         sendBtn.disabled = true;
@@ -596,7 +657,12 @@
         // test_run so the user knows why, but never a "finished" checkmark:
         // that draft never passed.
         if (data.status === 'finished') {
-          if (pendingFileWritten) addMsg('file', `✔ Finalized ${outputPath}/${pendingFileWritten.relativePath} — passed verification.`);
+          // relativePath comes from test_run, not file_written: it's the file
+          // Playwright actually ran and passed, whereas a later write_test_file
+          // call (e.g. a cosmetic edit made after the passing run, before
+          // reporting finished) would leave pendingFileWritten pointing at a
+          // file that was never re-verified.
+          if (pendingTestRun) addMsg('file', `✔ Finalized ${outputPath}/${pendingTestRun.relativePath} — passed verification.`);
           if (pendingTestRun) addMsg('file', '✔ ' + pendingTestRun.summary);
         } else if (data.status === 'failed' && pendingTestRun) {
           addMsg('error', '✗ ' + pendingTestRun.summary);

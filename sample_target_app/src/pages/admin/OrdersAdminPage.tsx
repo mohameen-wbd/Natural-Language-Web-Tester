@@ -1,8 +1,8 @@
 import { useState } from "react";
-import { Badge, Box, Button, Callout, Flex, Heading, Table } from "@radix-ui/themes";
+import { Badge, Box, Button, Callout, Flex, Heading, Table, Text } from "@radix-ui/themes";
 import { useAppStore } from "../../store/useAppStore";
 import { formatCurrency, formatDate } from "../../lib/format";
-import type { OrderStatus } from "../../types";
+import type { Order, OrderStatus } from "../../types";
 
 const STATUS_COLOR: Record<OrderStatus, "orange" | "blue" | "green" | "red"> = {
   pending: "orange",
@@ -16,14 +16,27 @@ export function OrdersAdminPage() {
   const updateOrderStatus = useAppStore((s) => s.updateOrderStatus);
   const [errors, setErrors] = useState<Record<string, string>>({});
 
-  function handleTransition(orderId: string, status: OrderStatus) {
-    const result = updateOrderStatus(orderId, status);
+  function handleTransition(orderId: string, status: OrderStatus, reason?: string) {
+    const result = updateOrderStatus(orderId, status, reason);
     setErrors((e) => {
       const next = { ...e };
       if (result.ok) delete next[orderId];
       else next[orderId] = result.error;
       return next;
     });
+    return result;
+  }
+
+  // Cancelling is the one destructive action here, so it goes through the
+  // browser's own dialogs rather than an in-page modal:
+  //   confirm() -> proceed or not
+  //   prompt()  -> optional reason (dismissing it just means "no reason")
+  //   alert()   -> confirmation once it's actually cancelled
+  function handleCancel(order: Order) {
+    if (!window.confirm(`Cancel ${order.id} for ${order.customerName}? This cannot be undone.`)) return;
+    const reason = window.prompt("Reason for cancelling this order (optional):", "Customer request");
+    const result = handleTransition(order.id, "cancelled", reason ?? undefined);
+    if (result.ok) window.alert(`Order ${order.id} has been cancelled.`);
   }
 
   return (
@@ -51,6 +64,11 @@ export function OrdersAdminPage() {
               <Table.Cell>{formatCurrency(order.total)}</Table.Cell>
               <Table.Cell>
                 <Badge color={STATUS_COLOR[order.status]}>{order.status}</Badge>
+                {order.cancellationReason && (
+                  <Text as="p" size="1" color="gray" data-testid={`admin-order-cancel-reason-${order.id}`}>
+                    Reason: {order.cancellationReason}
+                  </Text>
+                )}
               </Table.Cell>
               <Table.Cell>
                 <Flex gap="2">
@@ -68,7 +86,7 @@ export function OrdersAdminPage() {
                         variant="soft"
                         color="red"
                         data-testid={`admin-order-cancel-${order.id}`}
-                        onClick={() => handleTransition(order.id, "cancelled")}
+                        onClick={() => handleCancel(order)}
                       >
                         Cancel
                       </Button>

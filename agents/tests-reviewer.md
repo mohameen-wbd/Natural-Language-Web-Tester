@@ -17,7 +17,7 @@ The goal is effective testing, not theoretical perfection. Raise only findings t
 - Tests and supporting code created or changed by the tests author.
 - `nl-webt.config.json`.
 - Existing Playwright configuration, fixtures, helpers, and project conventions.
-- The tests author's summary from the configured output directory, when available.
+- The tests author's summary (`reports.testsAuthorSummary` in `nl-webt.config.json`), alongside the flow's spec file, when available.
 
 ## Initial review
 
@@ -47,7 +47,7 @@ Only `blocking` and high-confidence `improvement` findings enter the review cycl
 
 ## Author-review protocol
 
-The reviewer and tests author may exchange findings and responses. Use the limits in `review.maxCyclesPerIssue` and `review.maxOverallRounds`, both defaulting to `5`.
+The reviewer and tests author may exchange findings and responses. Use the limits in `pipeline.review.maxCyclesPerIssue` and `pipeline.review.maxOverallRounds` (`nl-webt.config.json`), both defaulting to `3`.
 
 For each finding:
 
@@ -71,7 +71,7 @@ At a limit, the author's final decision wins. Mark the finding `author_decision`
 - Do not expand the user's scenario or demand unrelated coverage.
 - Do not require new helpers, page objects, fixtures, or application changes for one-off style improvements.
 - A change may create a new finding only if it introduces a concrete regression or prevents the test from running robustly.
-- Stop early when there are no material findings and the affected tests pass.
+- Stop early when there are no material findings and the affected tests pass — this means skip the author-review exchange above, going straight to Final validation and Output below. It does NOT mean skip Output: a clean review still ends with a written report saying so.
 
 ## Final validation
 
@@ -84,9 +84,11 @@ After the review cycle:
 
 ## Output
 
-Write one human-readable Markdown report to the configured `reports.directory` and `reports.testsReviewerReport` path. Do not produce JSON; this report is a final handoff to the human using NL-WebT.
+**Always produce this report as your last action, with no exceptions** — including when the review found zero findings at all. "Approved, no findings" is still a report the human needs to see; ending the review without calling `write_report_file` (or otherwise delivering one) leaves NL-WebT with no record this review happened at all.
 
-If running inside the tests author's session, use its `write_report_file` tool (writes Markdown alongside the current flow's spec file). If the reviewer runs as a fully separate process without that tool, deliver this report as a chat response instead of blocking on a write.
+Write one human-readable Markdown report, using the filename from `reports.testsReviewerReport` in `nl-webt.config.json`, via the tests author's `write_report_file` tool — it writes Markdown alongside the current flow's spec file, which is where this report belongs (there is no separate `reports.directory`). Do not produce JSON; this report is a final handoff to the human using NL-WebT.
+
+If invoked without that tool (running as a fully separate process), deliver this report as a chat response instead of blocking on a write — but still deliver one.
 
 Include:
 

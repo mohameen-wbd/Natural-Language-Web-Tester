@@ -272,6 +272,32 @@ describe("TestWriterTools", () => {
     });
   });
 
+  describe("getCurrentFlow", () => {
+    it("is undefined before any flow has been written", () => {
+      const writer = new TestWriterTools(() => {});
+      expect(writer.getCurrentFlow()).toBeUndefined();
+    });
+
+    it("resolves to the most recently written spec's path and flow folder", async () => {
+      const writer = new TestWriterTools(() => {});
+      const tools = writer.getTools();
+      const result = await getTool(tools, "write_test_file").handler({ filename: "login.spec.ts", code: "x" }, undefined);
+      const specRelativePath = extractWrittenPath(result.content[0].text as string);
+      const flow = writer.getCurrentFlow();
+      expect(flow?.specRelativePath).toBe(specRelativePath);
+      expect(flow?.flowDirRelative).toBe(path.dirname(specRelativePath));
+    });
+
+    it("goes back to undefined once report_status(\"exploring\") resets for the next scenario", async () => {
+      const writer = new TestWriterTools(() => {});
+      const tools = writer.getTools();
+      await getTool(tools, "write_test_file").handler({ filename: "login.spec.ts", code: "x" }, undefined);
+      expect(writer.getCurrentFlow()).toBeDefined();
+      await getTool(tools, "report_status").handler({ title: "Next scenario", status: "exploring" }, undefined);
+      expect(writer.getCurrentFlow()).toBeUndefined();
+    });
+  });
+
   describe("write_report_file", () => {
     it("requires write_test_file to have run first", async () => {
       const tools = new TestWriterTools(() => {}).getTools();

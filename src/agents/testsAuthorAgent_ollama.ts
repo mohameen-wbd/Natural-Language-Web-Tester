@@ -4,16 +4,31 @@ import { type ToolDefinition } from "./toolDefinition.js";
 import { z } from "zod";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { NL_WEBT_CONFIG, OLLAMA_HOST, OLLAMA_NUM_CTX, OUTPUT_DIR, type OllamaVisionMode } from "../config.js";
+import { NL_WEBT_CONFIG, OLLAMA_HOST, OLLAMA_NUM_CTX, OUTPUT_DIR, PIPELINE_DEFAULTS, type OllamaVisionMode, type PipelinePhase, type PipelineToggles } from "../config.js";
 import { BrowserSession } from "./browserTools.js";
 import { TestWriterTools } from "./testWriterTools.js";
 import { FilesystemTools } from "./filesystemTools.js";
 import { createDescribeScreenshotTool } from "./visionTools.js";
+import { PHASE_AGENT_NAMES, buildPhaseTask, enabledPhases, loadPhasePrompt } from "./pipeline.js";
 
 // A local model can loop far longer than a hosted one before it decides
 // it's done (or never does) — this is the runaway-loop backstop Claude's
 // SDK handles for us via its own maxTurns.
 const MAX_TOOL_CALLS_PER_TURN = 60;
+// A pipeline phase is a narrower, more bounded task than an open-ended
+// scenario (review/report/recommend one already-written flow, not explore
+// and author one from scratch), so it gets its own, smaller backstop.
+const MAX_TOOL_CALLS_PER_PHASE = 30;
+
+// Each phase gets only the read-only inspection tools plus the one or two
+// test-writer tools its agents/*.md persona actually calls for — never the
+// full test-writer surface (write_test_file, write_screenshot,
+// report_status), which belongs to the tests-author persona driving them.
+const PHASE_TOOL_NAMES: Record<PipelinePhase, string[]> = {
+  review: ["read_file", "list_files", "search_files", "run_test_file", "write_report_file"],
+  report: ["read_file", "list_files", "search_files", "run_test_file", "write_report_file"],
+  recommend: ["read_file", "list_files", "search_files", "write_report_file"],
+};
 
 export function toOllamaTool(t: ToolDefinition<any>): OllamaTool {
   return {
@@ -64,6 +79,7 @@ export class TestsAuthorAgent_ollama {
   private model: string;
   private visionModel: string | undefined;
   private visionMode: OllamaVisionMode;
+  private pipeline: PipelineToggles;
   private running = false;
   // A message sent while a turn is still in flight (e.g. the frontend's own
   // race, or a future non-UI caller) must not be silently dropped — queued
@@ -75,6 +91,10 @@ export class TestsAuthorAgent_ollama {
   private toolHandlers = new Map<string, ToolDefinition<any>>();
   private browserSession: BrowserSession;
   private testWriterTools: TestWriterTools;
+  // Reused by runPipelinePhase to build each phase's narrowed toolset — built
+  // once in start() from the same additionalDirectories as the main scenario
+  // loop, so a phase reading source code has exactly the same access.
+  private filesystemTools?: FilesystemTools;
   private client: Ollama;
   private started = false;
 
@@ -88,7 +108,8 @@ export class TestsAuthorAgent_ollama {
     model: string,
     headless: boolean,
     visionMode: OllamaVisionMode = "off",
-    visionModel?: string
+    visionModel?: string,
+    pipeline: PipelineToggles = PIPELINE_DEFAULTS
   ) {
     this.onEvent = onEvent;
     this.targetAppUrl = targetAppUrl;
@@ -99,6 +120,7 @@ export class TestsAuthorAgent_ollama {
     this.model = model;
     this.visionMode = visionMode;
     this.visionModel = visionModel;
+    this.pipeline = pipeline;
     this.client = new Ollama({ host: OLLAMA_HOST });
     this.browserSession = new BrowserSession(headless);
     // Same headed-browser-auto-close behavior as the Claude runner — see
@@ -119,13 +141,13 @@ export class TestsAuthorAgent_ollama {
       ...(this.sourceDirectory ? [this.sourceDirectory] : []),
       ...this.specialInstructionsDirectories,
     ];
-    const filesystemTools = new FilesystemTools(additionalDirectories);
+    this.filesystemTools = new FilesystemTools(additionalDirectories);
 
     const visionEnabled = this.visionMode !== "off" && !!this.visionModel;
     const allTools: ToolDefinition<any>[] = [
       ...this.browserSession.getTools(),
       ...this.testWriterTools.getTools(),
-      ...filesystemTools.getTools(),
+      ...this.filesystemTools.getTools(),
       ...(visionEnabled
         ? [createDescribeScreenshotTool(this.browserSession, this.client, this.visionModel!, this.model, this.visionMode)]
         : []),
@@ -150,6 +172,13 @@ export class TestsAuthorAgent_ollama {
         this.allowQuestions
           ? "yes"
           : "no — assume the most reasonable answer, document it, and keep going instead of asking"
+      }`,
+      `Pipeline phases enabled this session: ${
+        enabledPhases(this.pipeline).length > 0
+          ? `${enabledPhases(this.pipeline).join(", ")} — these run automatically, one at a time, ` +
+            "reusing this same model with a fresh context, right after report_status(\"finished\"). " +
+            "Nothing further to do for them yourself."
+          : "none — nothing further happens once a scenario finishes."
       }`,
       ...(this.specialInstructions
         ? [`User-provided special instructions for this app:\n${this.specialInstructions}`]
@@ -187,10 +216,10 @@ export class TestsAuthorAgent_ollama {
 
   send(text: string) {
     this.pendingUserMessages.push(text);
-    void this.runTurn();
+    void this.runModelLoop();
   }
 
-  private async runTurn() {
+  private async runModelLoop() {
     // Already running: the pushed message above is queued in
     // pendingUserMessages, and the loop below drains it once the in-flight
     // response finishes — no need (or ability) to start a second loop.
@@ -242,6 +271,14 @@ export class TestsAuthorAgent_ollama {
           this.onEvent({ type: "tool_call", name: call.function.name, input: call.function.arguments });
           const resultText = await this.dispatchTool(call);
           this.messages.push({ role: "tool", tool_name: call.function.name, content: resultText });
+          // Driven from here (rather than leaving it to tests-author.md to
+          // remember) so it happens every time a scenario actually finishes,
+          // regardless of what the model does or doesn't recall mid-session.
+          // Runs to completion (its own bounded loop below) before this
+          // scenario's own loop is allowed to continue to the next tool call.
+          if (call.function.name === "report_status" && (call.function.arguments as { status?: string })?.status === "finished") {
+            await this.runPipelinePhases();
+          }
         }
       }
       this.onEvent({
@@ -257,8 +294,7 @@ export class TestsAuthorAgent_ollama {
     }
   }
 
-  private async dispatchTool(call: OllamaToolCall): Promise<string> {
-    const t = this.toolHandlers.get(call.function.name);
+  private async invokeTool(t: ToolDefinition<any> | undefined, call: OllamaToolCall): Promise<string> {
     if (!t) return `Error: unknown tool "${call.function.name}".`;
     try {
       const result = await t.handler(call.function.arguments, undefined);
@@ -268,8 +304,101 @@ export class TestsAuthorAgent_ollama {
     }
   }
 
+  private async dispatchTool(call: OllamaToolCall): Promise<string> {
+    return this.invokeTool(this.toolHandlers.get(call.function.name), call);
+  }
+
+  // Runs every enabled phase, in order (review -> report -> recommend —
+  // report reads the Playwright results run_test_file just persisted, and
+  // recommend reads report's own output, so running them out of order would
+  // leave a phase working from a stale or missing input). No parallelism:
+  // this is the low-spec-target constraint the Claude runner's Task-based
+  // subagents don't have to observe, and the whole point of a fresh message
+  // history per phase is to keep num_ctx pressure and RAM flat, which a
+  // second concurrent phase would immediately undo.
+  private async runPipelinePhases() {
+    const phases = enabledPhases(this.pipeline);
+    if (phases.length === 0) return;
+    const flow = this.testWriterTools.getCurrentFlow();
+    if (!flow) return;
+    for (const phase of phases) {
+      await this.runPipelinePhase(phase, flow);
+    }
+  }
+
+  // One phase's entire own tool-calling loop: same loaded model and client,
+  // but a FRESH message array (that phase's system prompt plus its one task
+  // message) rather than appending to the scenario's own history — the
+  // context reset is deliberate, not an oversight (see the class doc and
+  // MAX_TOOL_CALLS_PER_PHASE above).
+  private async runPipelinePhase(
+    phase: PipelinePhase,
+    flow: { specRelativePath: string; flowDirRelative: string }
+  ): Promise<void> {
+    const systemPrompt = await loadPhasePrompt(phase);
+    const task = buildPhaseTask(phase, { targetAppUrl: this.targetAppUrl, ...flow });
+    const allowedNames = new Set(PHASE_TOOL_NAMES[phase]);
+    const phaseToolDefs = [...(this.filesystemTools?.getTools() ?? []), ...this.testWriterTools.getTools()].filter(
+      (t) => allowedNames.has(t.name)
+    );
+    const phaseHandlers = new Map(phaseToolDefs.map((t) => [t.name, t] as const));
+    const phaseTools = phaseToolDefs.map(toOllamaTool);
+    const phaseMessages: OllamaMessage[] = [
+      { role: "system", content: systemPrompt },
+      { role: "user", content: task },
+    ];
+
+    this.onEvent({ type: "assistant_text", text: `— starting ${PHASE_AGENT_NAMES[phase]} phase —` });
+    for (let i = 0; i < MAX_TOOL_CALLS_PER_PHASE; i++) {
+      let stream;
+      try {
+        stream = await this.client.chat({
+          model: this.model,
+          messages: phaseMessages,
+          tools: phaseTools,
+          stream: true,
+          options: { num_ctx: OLLAMA_NUM_CTX },
+        });
+      } catch (e) {
+        this.onEvent({ type: "error", message: describeOllamaError(e, this.model) });
+        return;
+      }
+
+      let content = "";
+      const toolCalls: OllamaToolCall[] = [];
+      try {
+        for await (const chunk of stream) {
+          if (chunk.message.content) content += chunk.message.content;
+          if (chunk.message.tool_calls?.length) toolCalls.push(...chunk.message.tool_calls);
+        }
+      } catch (e) {
+        this.onEvent({ type: "error", message: describeOllamaError(e, this.model) });
+        return;
+      }
+
+      if (content.trim()) this.onEvent({ type: "assistant_text", text: `[${PHASE_AGENT_NAMES[phase]}] ${content}` });
+      phaseMessages.push({ role: "assistant", content, tool_calls: toolCalls.length ? toolCalls : undefined });
+
+      if (toolCalls.length === 0) return;
+
+      for (const call of toolCalls) {
+        this.onEvent({ type: "tool_call", name: call.function.name, input: call.function.arguments });
+        const resultText = await this.invokeTool(phaseHandlers.get(call.function.name), call);
+        phaseMessages.push({ role: "tool", tool_name: call.function.name, content: resultText });
+      }
+    }
+    this.onEvent({
+      type: "error",
+      message:
+        `The ${PHASE_AGENT_NAMES[phase]} phase stopped after ${MAX_TOOL_CALLS_PER_PHASE} tool calls ` +
+        "without finishing — its findings, if any, may be incomplete.",
+    });
+  }
+
   dispose() {
-    this.browserSession.dispose();
+    // See the matching comment in testsAuthorAgent_claude.ts's dispose() —
+    // same defensive .catch(), same reasoning.
+    this.browserSession.dispose().catch(() => {});
   }
 }
 

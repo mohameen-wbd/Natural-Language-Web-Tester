@@ -1,17 +1,8 @@
-import { tool, type ToolDefinition } from "./toolDefinition.js";
+import { err, ok, tool, type ToolDefinition } from "./toolDefinition.js";
 import { z } from "zod";
 import { Ollama } from "ollama";
 import type { BrowserSession } from "./browserTools.js";
 import type { OllamaVisionMode } from "../config.js";
-
-function ok(text: string) {
-  return { content: [{ type: "text" as const, text }] };
-}
-
-function err(e: unknown) {
-  const message = e instanceof Error ? e.message : String(e);
-  return { content: [{ type: "text" as const, text: `Error: ${message}` }], isError: true };
-}
 
 const DEFAULT_QUESTION =
   "Describe every interactive element visible in this screenshot — buttons, text/password " +

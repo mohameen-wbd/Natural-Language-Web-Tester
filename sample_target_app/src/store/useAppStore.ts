@@ -25,9 +25,15 @@ interface AppState {
   addToCart: (productId: string, quantity: number) => { ok: true } | { ok: false; error: string };
   setCartQuantity: (productId: string, quantity: number) => { ok: true } | { ok: false; error: string };
   removeFromCart: (productId: string) => void;
-  checkout: () => { ok: true; orderId: string } | { ok: false; error: string };
+  // `cardLast4` is only passed by the /checkout page, which collects the card
+  // number inside the embedded widget iframe.
+  checkout: (cardLast4?: string) => { ok: true; orderId: string } | { ok: false; error: string };
 
-  updateOrderStatus: (orderId: string, status: OrderStatus) => { ok: true } | { ok: false; error: string };
+  updateOrderStatus: (
+    orderId: string,
+    status: OrderStatus,
+    reason?: string
+  ) => { ok: true } | { ok: false; error: string };
   updateProductStock: (productId: string, stock: number) => { ok: true } | { ok: false; error: string };
 }
 
@@ -118,7 +124,7 @@ export const useAppStore = create<AppState>()(
 
       removeFromCart: (productId) => set((s) => ({ cart: s.cart.filter((c) => c.productId !== productId) })),
 
-      checkout: () => {
+      checkout: (cardLast4) => {
         const state = get();
         const user = currentUserOf(state);
         if (!user) return { ok: false, error: "You must be logged in to check out." };
@@ -150,6 +156,7 @@ export const useAppStore = create<AppState>()(
           total,
           status: "pending",
           placedAt: new Date().toISOString(),
+          ...(cardLast4 ? { paidWithCardLast4: cardLast4 } : {}),
         };
 
         set((s) => ({
@@ -163,13 +170,20 @@ export const useAppStore = create<AppState>()(
         return { ok: true, orderId: order.id };
       },
 
-      updateOrderStatus: (orderId, status) => {
+      updateOrderStatus: (orderId, status, reason) => {
         const order = get().orders.find((o) => o.id === orderId);
         if (!order) return { ok: false, error: "Order not found." };
         if (!ORDER_STATUS_TRANSITIONS[order.status].includes(status)) {
           return { ok: false, error: `Cannot move an order from "${order.status}" to "${status}".` };
         }
-        set((s) => ({ orders: s.orders.map((o) => (o.id === orderId ? { ...o, status } : o)) }));
+        const trimmedReason = reason?.trim();
+        set((s) => ({
+          orders: s.orders.map((o) =>
+            o.id === orderId
+              ? { ...o, status, ...(trimmedReason ? { cancellationReason: trimmedReason } : {}) }
+              : o
+          ),
+        }));
         return { ok: true };
       },
 

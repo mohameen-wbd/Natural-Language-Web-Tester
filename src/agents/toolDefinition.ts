@@ -40,6 +40,33 @@ export type ToolCallResult = {
   isError?: boolean;
 };
 
+// Every tool module in this codebase returns results in exactly these three
+// shapes, so they live here rather than being redefined per file.
+export function ok(text: string): ToolCallResult {
+  return { content: [{ type: "text", text }] };
+}
+
+// `Error: ` prefixed and flagged isError so both runners surface it as a
+// failed call: the SDK renders it as a tool error, and the Ollama runner
+// feeds the text straight back to the model (see resultToText).
+export function errText(message: string): ToolCallResult {
+  return { content: [{ type: "text", text: `Error: ${message}` }], isError: true };
+}
+
+export function err(e: unknown): ToolCallResult {
+  return errText(e instanceof Error ? e.message : String(e));
+}
+
+// Tool output flows straight into the model's context, so anything that reads
+// from a page (a DOM dump, an accessibility tree, a storage snapshot) needs a
+// ceiling — one `document.body.innerHTML` on a large page can otherwise
+// consume the whole window. Truncation is announced so the model knows to
+// narrow its query rather than treating the cut-off text as complete.
+export function truncated(text: string, maxChars: number, narrowHint: string): string {
+  if (text.length <= maxChars) return text;
+  return `${text.slice(0, maxChars)}\n\n...[truncated at ${maxChars} characters — ${narrowHint}]`;
+}
+
 type InferShape<Shape extends z.ZodRawShape> = z.infer<z.ZodObject<Shape>>;
 
 export type ToolDefinition<Shape extends z.ZodRawShape = z.ZodRawShape> = {

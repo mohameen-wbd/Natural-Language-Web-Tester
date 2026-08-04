@@ -22,6 +22,14 @@ export function CartPage() {
 
   const total = lines.reduce((sum, l) => sum + l.product.price * l.quantity, 0);
 
+  // Uses the browser's real confirm() dialog, not an in-page modal — the item
+  // is only dropped if the dialog is accepted.
+  function handleRemove(productId: string, productName: string) {
+    if (!window.confirm(`Remove "${productName}" from your cart?`)) return;
+    removeFromCart(productId);
+    setError(null);
+  }
+
   function handleCheckout() {
     const result = checkout();
     if (!result.ok) {
@@ -86,7 +94,7 @@ export function CartPage() {
                   variant="soft"
                   color="red"
                   data-testid={`cart-remove-${product.id}`}
-                  onClick={() => removeFromCart(product.id)}
+                  onClick={() => handleRemove(product.id, product.name)}
                 >
                   Remove
                 </Button>
@@ -98,9 +106,16 @@ export function CartPage() {
 
       <Flex justify="between" align="center" mt="4">
         <Heading size="4">Total: {formatCurrency(total)}</Heading>
-        <Button size="3" data-testid="cart-checkout" onClick={handleCheckout}>
-          Checkout
-        </Button>
+        <Flex align="center" gap="3">
+          <Button size="3" variant="soft" asChild>
+            <Link to="/checkout" data-testid="cart-pay-by-card">
+              Pay by card
+            </Link>
+          </Button>
+          <Button size="3" data-testid="cart-checkout" onClick={handleCheckout}>
+            Checkout
+          </Button>
+        </Flex>
       </Flex>
 
       {error && (

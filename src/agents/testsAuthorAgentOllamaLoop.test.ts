@@ -14,6 +14,9 @@ const agentToolHandler = vi.hoisted(() => vi.fn());
 // auto-close a headed browser when a scenario ends); capturing that wrapper
 // is how the tests below reach it.
 const wrappedOnEvent = vi.hoisted(() => ({ current: (_e: any) => {} }));
+// undefined by default (no flow written yet this session); pipeline tests
+// below set it to a fixed flow to exercise runPipelinePhases.
+const getCurrentFlowMock = vi.hoisted(() => vi.fn((): any => undefined));
 
 vi.mock("ollama", () => ({ Ollama: class { chat = chat; } }));
 vi.mock("./browserTools.js", () => ({
@@ -46,9 +49,13 @@ vi.mock("./testWriterTools.js", () => ({
         },
       ];
     }
+    getCurrentFlow = getCurrentFlowMock;
   },
 }));
-// The runner reads agents/tests-author.md off disk at start().
+// The runner reads agents/tests-author.md (and each agents/*.md phase
+// persona) off disk — a fixed stand-in works for all of them here, since
+// what's under test is control flow (which phases run, in what order, with
+// what message history), not any particular persona's actual content.
 vi.mock("node:fs/promises", () => ({ default: { readFile: vi.fn(async () => "# system prompt") } }));
 
 import { TestsAuthorAgent_ollama } from "./testsAuthorAgent_ollama.js";
@@ -100,7 +107,10 @@ function alwaysReply(stream: any) {
   });
 }
 
-function makeAgent({ headless = true }: { headless?: boolean } = {}) {
+function makeAgent({
+  headless = true,
+  pipeline,
+}: { headless?: boolean; pipeline?: { review: boolean; report: boolean; recommend: boolean } } = {}) {
   const events: AgentEvent[] = [];
   const agent = new TestsAuthorAgent_ollama(
     (e) => events.push(e),
@@ -110,7 +120,10 @@ function makeAgent({ headless = true }: { headless?: boolean } = {}) {
     undefined,
     false,
     "qwen3:4b",
-    headless
+    headless,
+    "off",
+    undefined,
+    pipeline
   );
   return { agent, events };
 }
@@ -131,6 +144,8 @@ beforeEach(() => {
   dispose.mockReset();
   agentToolHandler.mockReset();
   agentToolHandler.mockResolvedValue({ content: [{ type: "text", text: "tool ok" }] });
+  getCurrentFlowMock.mockReset();
+  getCurrentFlowMock.mockReturnValue(undefined);
   sentMessages = [];
 });
 
@@ -335,6 +350,92 @@ describe("TestsAuthorAgent_ollama loop", () => {
       await headless.agent.start();
       wrappedOnEvent.current({ type: "status", title: "Flow", status: "finished" });
       expect(dispose).not.toHaveBeenCalled();
+    });
+  });
+
+  // Pipeline phases are triggered from inside the tool-dispatch loop itself
+  // (not the onEvent wrapper above, which the browser-cleanup tests call
+  // directly) — only a genuine report_status("finished") *tool call* reaches
+  // this code path, which is why those tests above don't also start a phase.
+  describe("pipeline phases", () => {
+    const flow = { specRelativePath: "host-ts/login/login.spec.ts", flowDirRelative: "host-ts/login" };
+
+    it("runs the enabled phase after report_status(\"finished\"), with a fresh message history and narrowed tools", async () => {
+      const { agent, events } = makeAgent({ pipeline: { review: true, report: false, recommend: false } });
+      await agent.start();
+      getCurrentFlowMock.mockReturnValue(flow);
+      queueReplies(
+        { stream: toolTurn("report_status", { status: "finished" }) },
+        { stream: textTurn("looks good") }, // the review phase's own turn
+        { stream: textTurn("done") } // the scenario resuming after the phase
+      );
+      agent.send("test the login flow");
+      await waitForTurnDone(events);
+
+      expect(chat).toHaveBeenCalledTimes(3);
+      // The phase's own call gets a fresh history — its system prompt plus
+      // exactly one task message, none of the scenario's own conversation.
+      expect(sentMessages[1]).toHaveLength(2);
+      expect(sentMessages[1][0]).toMatchObject({ role: "system" });
+      expect(sentMessages[1][1]).toMatchObject({ role: "user" });
+      expect((sentMessages[1][1].content as string)).toContain(flow.specRelativePath);
+      // Narration announces which phase is running.
+      expect(events.some((e) => e.type === "assistant_text" && e.text.includes("tests-reviewer"))).toBe(true);
+    });
+
+    it("runs multiple enabled phases in order: review, then report, then recommend", async () => {
+      const { agent, events } = makeAgent({ pipeline: { review: true, report: true, recommend: true } });
+      await agent.start();
+      getCurrentFlowMock.mockReturnValue(flow);
+      queueReplies(
+        { stream: toolTurn("report_status", { status: "finished" }) },
+        { stream: textTurn("review done") },
+        { stream: textTurn("report done") },
+        { stream: textTurn("recommend done") },
+        { stream: textTurn("scenario resumes") }
+      );
+      agent.send("go");
+      await waitForTurnDone(events);
+
+      expect(chat).toHaveBeenCalledTimes(5);
+      const narration = events
+        .filter((e) => e.type === "assistant_text" && e.text.startsWith("— starting"))
+        .map((e) => (e as { text: string }).text);
+      expect(narration).toEqual([
+        "— starting tests-reviewer phase —",
+        "— starting test-reporter phase —",
+        "— starting test-recommender phase —",
+      ]);
+    });
+
+    it("skips pipeline phases entirely when none are enabled", async () => {
+      const { agent, events } = makeAgent({ pipeline: { review: false, report: false, recommend: false } });
+      await agent.start();
+      getCurrentFlowMock.mockReturnValue(flow);
+      queueReplies({ stream: toolTurn("report_status", { status: "finished" }) }, { stream: textTurn("done") });
+      agent.send("go");
+      await waitForTurnDone(events);
+      expect(chat).toHaveBeenCalledTimes(2);
+    });
+
+    it("skips pipeline phases when no flow has been written yet this scenario", async () => {
+      const { agent, events } = makeAgent({ pipeline: { review: true, report: false, recommend: false } });
+      await agent.start();
+      getCurrentFlowMock.mockReturnValue(undefined);
+      queueReplies({ stream: toolTurn("report_status", { status: "finished" }) }, { stream: textTurn("done") });
+      agent.send("go");
+      await waitForTurnDone(events);
+      expect(chat).toHaveBeenCalledTimes(2);
+    });
+
+    it("does not run pipeline phases for a status other than \"finished\"", async () => {
+      const { agent, events } = makeAgent({ pipeline: { review: true, report: false, recommend: false } });
+      await agent.start();
+      getCurrentFlowMock.mockReturnValue(flow);
+      queueReplies({ stream: toolTurn("report_status", { status: "failed" }) }, { stream: textTurn("done") });
+      agent.send("go");
+      await waitForTurnDone(events);
+      expect(chat).toHaveBeenCalledTimes(2);
     });
   });
 });

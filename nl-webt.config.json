@@ -1,14 +1,11 @@
 {
-  "schemaVersion": "1.0",
+  "schemaVersion": "2.0",
   "application": {
     "navigationTimeoutMs": 30000,
     "actionTimeoutMs": 10000
   },
   "tests": {
-    "directory": "tests",
-    "filePattern": "**/*.spec.ts",
-    "testCommand": "npx playwright test",
-    "structuredResultsPath": "generated-reports/playwright-results.json"
+    "maxFixAttempts": 5
   },
   "locators": {
     "allowAncestorTestId": true,
@@ -17,27 +14,27 @@
     "allowCssFallback": true,
     "allowNthChild": false
   },
-  "review": {
-    "enabled": true,
-    "maxCyclesPerIssue": 5,
-    "maxOverallRounds": 5,
-    "runAffectedTestsAfterAcceptedFix": true,
-    "runFullTestFileAtEnd": true
-  },
-  "reporter": {
-    "maxAttempts": 5,
-    "rerunFailures": true,
-    "failCiOnConsistentFailure": true,
-    "failCiOnInconclusive": true,
-    "failCiOnFlaky": false
+  "pipeline": {
+    "review": {
+      "enabled": true,
+      "maxCyclesPerIssue": 3,
+      "maxOverallRounds": 3
+    },
+    "report": {
+      "enabled": false,
+      "maxRerunAttempts": 2
+    },
+    "recommend": {
+      "enabled": false
+    }
   },
   "reports": {
-    "directory": "generated-reports",
     "testsAuthorSummary": "tests-author-summary.md",
     "testsReviewerReport": "tests-reviewer-report.md",
-    "testReporterMarkdown": "test-report.md",
-    "testReporterJson": "test-report.json",
-    "testRecommenderMarkdown": "test-recommendations.md",
-    "testRecommenderJson": "test-recommendations.json"
+    "testReportMarkdown": "test-report.md",
+    "testReportJson": "test-report.json",
+    "testRecommendationsMarkdown": "test-recommendations.md",
+    "testRecommendationsJson": "test-recommendations.json",
+    "playwrightResultsJson": "playwright-results.json"
   }
 }

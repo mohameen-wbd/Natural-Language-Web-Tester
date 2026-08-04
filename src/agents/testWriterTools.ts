@@ -6,7 +6,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { execFile } from "node:child_process";
 import { createRequire } from "node:module";
-import { OUTPUT_DIR, OUTPUT_PATH, TARGET_APP_URL } from "../config.js";
+import { NL_WEBT_CONFIG, OUTPUT_DIR, OUTPUT_PATH, TARGET_APP_URL } from "../config.js";
 import type { BrowserSession } from "./browserTools.js";
 
 const TEST_RUN_TIMEOUT_MS = 120_000;
@@ -244,6 +244,10 @@ export class TestWriterTools {
   private flowDirsByFilename = new Map<string, string>();
   private usedFlowSlugs = new Set<string>();
   private lastFlowSlug?: string;
+  // The spec most recently written, so the post-authoring pipeline phases
+  // (review/report/recommend) can be told exactly which file to look at
+  // without the model having to restate a path it might get wrong.
+  private lastSpecRelativePath?: string;
 
   constructor(onEvent: (e: AgentEvent) => void, targetAppUrl?: string, browserSession?: BrowserSession) {
     this.onEvent = onEvent;
@@ -252,6 +256,19 @@ export class TestWriterTools {
     // Falls back to the ambient NL_WEBT_TARGET_APP_URL from .env in direct
     // mode, where no per-session targetAppUrl is passed in at all.
     this.sessionDirName = `${slugifyHost(targetAppUrl ?? TARGET_APP_URL)}-${formatTimestamp(new Date())}`;
+  }
+
+  // Lets the pipeline phases (review/report/recommend) address the exact
+  // file write_test_file just produced, instead of the calling agent (or, for
+  // the Claude runner, a Task-delegated subagent) having to restate a path it
+  // could get wrong. undefined before any flow has been written this session,
+  // or once report_status("exploring") has reset lastFlowSlug for a new one.
+  getCurrentFlow(): { specRelativePath: string; flowDirRelative: string } | undefined {
+    if (!this.lastFlowSlug || !this.lastSpecRelativePath) return undefined;
+    return {
+      specRelativePath: this.lastSpecRelativePath,
+      flowDirRelative: path.join(this.sessionDirName, this.lastFlowSlug),
+    };
   }
 
   // Shared by write_report_file and write_screenshot: both write a supporting
@@ -277,6 +294,22 @@ export class TestWriterTools {
       flowDir: path.join(OUTPUT_DIR, this.sessionDirName, this.lastFlowSlug),
       relativePath: path.join(this.sessionDirName, this.lastFlowSlug, basename),
     };
+  }
+
+  // Writes Playwright's raw JSON report beside the spec it came from. Best
+  // effort: a spec that ran is a real result, and failing the whole tool call
+  // because this one extra artifact couldn't be written would be worse than
+  // going without it.
+  private async persistRunResults(specRelativePath: string, raw: string): Promise<string | null> {
+    try {
+      JSON.parse(raw); // don't persist a non-JSON crash dump as if it were a report
+      const dir = path.dirname(path.resolve(OUTPUT_DIR, specRelativePath));
+      const filename = NL_WEBT_CONFIG.reports.playwrightResultsJson;
+      await fs.writeFile(path.join(dir, filename), raw, "utf-8");
+      return path.join(path.dirname(specRelativePath), filename);
+    } catch {
+      return null;
+    }
   }
 
   // The explicit return type (rather than a narrower inferred union) is what
@@ -324,6 +357,7 @@ export class TestWriterTools {
         const finalCode = baseUrl ? rewriteRelativeUrls(code, baseUrl) : code;
         await fs.writeFile(path.join(flowDir, validated.basename), finalCode, "utf-8");
         const relativePath = path.join(this.sessionDirName, flowSlug, validated.basename);
+        this.lastSpecRelativePath = relativePath;
         this.onEvent({ type: "file_written", filename: validated.basename, relativePath });
         return {
           content: [
@@ -463,8 +497,23 @@ export class TestWriterTools {
         try {
           const raw = await runPlaywrightCli(["test", rootRelativePath, "--reporter=json"], env);
           const { passed, summary } = summarizePlaywrightReport(raw, relativePath);
+          // The raw JSON is the only structured record of the run — per-attempt
+          // statuses, durations, full stack traces — and the summary above
+          // deliberately throws most of it away to keep the model's context
+          // small. Persisting it next to the spec is what gives the reporter
+          // phase something to classify (and the user a CI-consumable
+          // artifact) instead of re-running the suite to rebuild it.
+          const resultsPath = await this.persistRunResults(relativePath, raw);
           this.onEvent({ type: "test_run", relativePath, passed, summary });
-          return { content: [{ type: "text" as const, text: summary }], isError: !passed };
+          return {
+            content: [
+              {
+                type: "text" as const,
+                text: resultsPath ? `${summary}\n\nStructured results: ${resultsPath}` : summary,
+              },
+            ],
+            isError: !passed,
+          };
         } catch (e) {
           return err(e);
         }

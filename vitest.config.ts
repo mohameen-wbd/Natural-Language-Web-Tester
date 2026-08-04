@@ -15,6 +15,12 @@ export default defineConfig({
         // direct-mode and the chat UI themselves rather than unit tests.
         "src/mcpServer.ts",
         "src/chat/server.ts",
+        // A standalone script (`npm run eval`), not a module anything imports
+        // — it drives real agents against a live target app over real
+        // network/API calls, which is the whole point of it and not
+        // something to mock out for a unit test. Validated by actually
+        // running it.
+        "src/eval/runEval.ts",
         // Pure glue over an external SDK, with no logic of its own worth
         // pinning: the Claude runner hands everything to the Agent SDK's
         // query(), and visionTools forwards a screenshot to an Ollama vision

@@ -3,14 +3,27 @@ import { UserMessageQueue } from "../userMessageQueue.js";
 import {
   query,
   Query,
+  type AgentDefinition,
   type McpServerStatus,
   type EffortLevel,
 } from "@anthropic-ai/claude-agent-sdk";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { NL_WEBT_CONFIG, OUTPUT_DIR } from "../config.js";
+import { NL_WEBT_CONFIG, OUTPUT_DIR, PIPELINE_DEFAULTS, PIPELINE_PHASES, type PipelinePhase, type PipelineToggles } from "../config.js";
 import { BrowserSession } from "./browserTools.js";
 import { TestWriterTools } from "./testWriterTools.js";
+import { PHASE_AGENT_NAMES, buildPhaseTask, enabledPhases, loadPhasePrompt } from "./pipeline.js";
+
+// Each phase gets only what its agents/*.md persona actually needs to act:
+// read-only source access plus the two test-writer tools relevant to it.
+// None get the full test-writer surface (write_test_file, write_screenshot,
+// report_status) — those belong to the tests-author persona driving them,
+// not to a delegated review/report/recommend pass.
+const PHASE_TOOLS: Record<PipelinePhase, string[]> = {
+  review: ["Read", "Grep", "Glob", "mcp__test-writer__run_test_file", "mcp__test-writer__write_report_file"],
+  report: ["Read", "Grep", "Glob", "mcp__test-writer__run_test_file", "mcp__test-writer__write_report_file"],
+  recommend: ["Read", "Grep", "Glob", "mcp__test-writer__write_report_file"],
+};
 
 export class TestsAuthorAgent_claude {
   private onEvent: (e: AgentEvent) => void;
@@ -21,6 +34,7 @@ export class TestsAuthorAgent_claude {
   private allowQuestions: boolean;
   private model: string;
   private effort: EffortLevel;
+  private pipeline: PipelineToggles;
   private inputQueue = new UserMessageQueue();
   private running = false;
   private stream?: Query;
@@ -42,7 +56,8 @@ export class TestsAuthorAgent_claude {
     allowQuestions: boolean,
     model: string,
     effort: EffortLevel,
-    headless: boolean
+    headless: boolean,
+    pipeline: PipelineToggles = PIPELINE_DEFAULTS
   ) {
     this.onEvent = onEvent;
     this.targetAppUrl = targetAppUrl;
@@ -52,6 +67,7 @@ export class TestsAuthorAgent_claude {
     this.allowQuestions = allowQuestions;
     this.model = model;
     this.effort = effort;
+    this.pipeline = pipeline;
     this.browserSession = new BrowserSession(headless);
     // Wrapped in an arrow function rather than passing this.onEvent directly:
     // field initializers run before the constructor body above assigns it.
@@ -66,8 +82,43 @@ export class TestsAuthorAgent_claude {
       if (!headless && e.type === "status" && (e.status === "finished" || e.status === "failed")) {
         this.browserSession.dispose().catch(() => {});
       }
+      // Driven from here (rather than leaving it to tests-author.md to
+      // remember) so it happens every time a scenario actually finishes,
+      // regardless of what the model does or doesn't recall mid-session.
+      if (e.type === "status" && e.status === "finished") {
+        this.triggerPipelinePhases();
+      }
       this.onEvent(e);
     }, targetAppUrl, this.browserSession);
+  }
+
+  // Queues one instruction listing every enabled phase in order, each with
+  // its buildPhaseTask() context already resolved — the tests-author model
+  // (which still owns the conversation; there's no separate orchestrator)
+  // reads this and makes one Task call per phase, waiting for each to return
+  // before starting the next. review -> report -> recommend, since report
+  // reads the Playwright results run_test_file just persisted and recommend
+  // reads report's own output. Fire-and-forget: `send` only pushes onto the
+  // input queue, matching how a real chat message is delivered.
+  private triggerPipelinePhases(): void {
+    const phases = enabledPhases(this.pipeline);
+    if (phases.length === 0) return;
+    const flow = this.testWriterTools.getCurrentFlow();
+    if (!flow) return;
+    const steps = phases
+      .map((phase, i) => {
+        const task = buildPhaseTask(phase, { targetAppUrl: this.targetAppUrl, ...flow });
+        return `${i + 1}. Call Task with subagent_type "${PHASE_AGENT_NAMES[phase]}" and this prompt:\n${task}`;
+      })
+      .join("\n\n");
+    this.send(
+      "This scenario's spec just passed verification. Before moving on to anything else " +
+        "(the next scenario, or ending the conversation), run the following pipeline phase(s) " +
+        "in order, waiting for each Task call to return before starting the next:\n\n" +
+        `${steps}\n\n` +
+        "Respond to each phase's findings as instructed by that phase's own persona (e.g. the " +
+        "tests-reviewer's author-review protocol) before proceeding to the next phase."
+    );
   }
 
   async loop() {
@@ -113,7 +164,12 @@ export class TestsAuthorAgent_claude {
 dispose() {
   this.inputQueue.close();
   this.stream?.close();
-  this.browserSession.dispose();
+  // Every internal await inside BrowserSession.dispose() already swallows its
+  // own failure, but that's an implementation detail of a class this one
+  // doesn't own — .catch() here means a future change there can't turn a
+  // teardown failure into an unhandled rejection that takes the whole
+  // process down (see disposeAgent in chat/server.ts, which this feeds into).
+  this.browserSession.dispose().catch(() => {});
 }
 
   async start() {
@@ -129,6 +185,7 @@ dispose() {
       ...(this.sourceDirectory ? [this.sourceDirectory] : []),
       ...this.specialInstructionsDirectories,
     ];
+    const activePhases = enabledPhases(this.pipeline);
     const runtimeConfiguration = [
       "## Runtime configuration",
       `Target application URL: ${this.targetAppUrl}`,
@@ -142,6 +199,12 @@ dispose() {
           ? "yes"
           : "no — assume the most reasonable answer, document it, and keep going instead of asking"
       }`,
+      `Pipeline phases enabled this session: ${
+        activePhases.length > 0
+          ? `${activePhases.join(", ")} — you'll be told exactly when and how to run each via Task ` +
+            "once a scenario's spec passes verification; skip any phase not listed here entirely."
+          : "none — go straight from a passing verification to the next scenario (or done)."
+      }`,
       ...(this.specialInstructions
         ? [`User-provided special instructions for this app:\n${this.specialInstructions}`]
         : []),
@@ -154,6 +217,22 @@ dispose() {
       "Remaining settings from nl-webt.config.json:",
       JSON.stringify(NL_WEBT_CONFIG, null, 2),
     ].join("\n");
+
+    // Registered regardless of which phases are enabled this session (a
+    // fixed, cheap set of static definitions) — enabledPhases only gates
+    // whether triggerPipelinePhases ever asks the model to invoke one via
+    // Task, not whether it CAN be invoked.
+    const agents: Record<string, AgentDefinition> = {};
+    for (const phase of PIPELINE_PHASES) {
+      agents[PHASE_AGENT_NAMES[phase]] = {
+        description: `Runs the ${phase} phase of the NL-WebT testing pipeline (see agents/${
+          phase === "review" ? "tests-reviewer" : phase === "report" ? "reporter" : "recommender"
+        }.md).`,
+        prompt: await loadPhasePrompt(phase),
+        tools: PHASE_TOOLS[phase],
+        mcpServers: ["test-writer"],
+      };
+    }
 
     this.stream = query({
       prompt: this.inputQueue,
@@ -170,18 +249,22 @@ dispose() {
         allowedTools: [
           "mcp__browser__*",
           "mcp__test-writer__*",
+          "Task",
         ],
         // allowedTools only auto-approves those tools' permission prompts —
         // it does NOT limit which tools exist. Without this, the Claude Code
-        // preset's full built-in toolset (Bash, Task/subagents, WebFetch,
-        // Write, Edit, ToolSearch, ...) stays available too, and the model
-        // can (and does) reach for e.g. Bash to grep through source instead
-        // of the intended browser/test-writer tools — slow, unbounded, and
-        // invisible to this app's event stream. Read/Grep/Glob stay enabled
-        // since tests-author.md explicitly directs read-only inspection of
-        // sourceDirectory (conventions, routes, components); everything else
-        // built-in is disabled.
-        tools: ["Read", "Grep", "Glob"],
+        // preset's full built-in toolset (Bash, WebFetch, Write, Edit,
+        // ToolSearch, ...) stays available too, and the model can (and does)
+        // reach for e.g. Bash to grep through source instead of the intended
+        // browser/test-writer tools — slow, unbounded, and invisible to this
+        // app's event stream. Read/Grep/Glob stay enabled since
+        // tests-author.md explicitly directs read-only inspection of
+        // sourceDirectory (conventions, routes, components); Task is what
+        // lets it delegate to the review/report/recommend subagents
+        // registered below (triggerPipelinePhases tells it when); everything
+        // else built-in is disabled.
+        tools: ["Read", "Grep", "Glob", "Task"],
+        agents,
         // bypassPermissions only skips the interactive "may I run this"
         // prompt — it does not expand which directories are visible. A path
         // outside cwd is denied regardless of permission mode unless it's

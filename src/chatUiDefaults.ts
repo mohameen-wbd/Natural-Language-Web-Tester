@@ -14,6 +14,7 @@ import {
   isValidOllamaVisionMode,
   type OllamaVisionMode,
   parseTargetAppUrl,
+  PIPELINE_DEFAULTS,
   TARGET_APP_SOURCE_CODE_DIRECTORY,
   TARGET_APP_URL,
 } from "./config.js";
@@ -38,6 +39,13 @@ export interface ChatUiDefaultsFile {
   headless: boolean | null;
   allowQuestions: boolean | null;
   specialInstructions: string | null;
+  // Post-authoring pipeline phases (see PipelineToggles in config.ts). Each
+  // costs an extra agent pass per scenario, so they're opt-in per session
+  // rather than always-on — null means "fall back to nl-webt.config.json's
+  // pipeline.*.enabled".
+  reviewEnabled: boolean | null;
+  reportEnabled: boolean | null;
+  recommendEnabled: boolean | null;
   // Purely a display preference — never sent to the agent, just carried
   // through the same save/reset flow as everything else here so it's
   // remembered across page loads too.
@@ -56,6 +64,9 @@ const EMPTY_DEFAULTS: ChatUiDefaultsFile = {
   headless: null,
   allowQuestions: null,
   specialInstructions: null,
+  reviewEnabled: null,
+  reportEnabled: null,
+  recommendEnabled: null,
   darkMode: null,
 };
 
@@ -94,6 +105,9 @@ export interface EffectiveChatUiDefaults {
   headless: boolean;
   allowQuestions: boolean;
   specialInstructions: string | undefined;
+  reviewEnabled: boolean;
+  reportEnabled: boolean;
+  recommendEnabled: boolean;
   darkMode: boolean;
 }
 
@@ -116,6 +130,9 @@ export async function resolveEffectiveDefaults(): Promise<EffectiveChatUiDefault
     headless: saved.headless ?? true,
     allowQuestions: saved.allowQuestions ?? true,
     specialInstructions: saved.specialInstructions?.trim() || undefined,
+    reviewEnabled: saved.reviewEnabled ?? PIPELINE_DEFAULTS.review,
+    reportEnabled: saved.reportEnabled ?? PIPELINE_DEFAULTS.report,
+    recommendEnabled: saved.recommendEnabled ?? PIPELINE_DEFAULTS.recommend,
     darkMode: saved.darkMode ?? false,
   };
 }

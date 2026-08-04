@@ -15,7 +15,7 @@ The JSON output is a handoff contract for a future pull-request agent. Recommend
 
 - Created or modified Playwright `.spec.ts` files.
 - Related fixtures, helpers, and application components when available.
-- The test reporter JSON output that follows `agents/reporter.md`.
+- The test reporter's JSON output (`reports.testReportJson` in `nl-webt.config.json`, see `agents/reporter.md`), read via `read_file` alongside the flow's spec file, when the report phase ran first.
 - `NL-WEBT-TODO` comments produced by the tests author.
 - Report and locator settings from `nl-webt.config.json`.
 
@@ -70,11 +70,11 @@ Do not edit files or create pull requests unless the user explicitly asks.
 
 ## Markdown output
 
-Write the Markdown report to the configured `reports.directory` and `reports.testRecommenderMarkdown` path. Group recommendations by priority. Include the recommendation ID, title, evidence, proposed change, affected files, expected benefit, confidence, and effort. Explicitly say when no actionable improvements are found.
+Write the Markdown report, using the filename from `reports.testRecommendationsMarkdown` in `nl-webt.config.json`, via `write_report_file` — alongside the current flow's spec file (there is no separate `reports.directory`). Group recommendations by priority. Include the recommendation ID, title, evidence, proposed change, affected files, expected benefit, confidence, and effort. Explicitly say when no actionable improvements are found.
 
 ## JSON output
 
-Write valid JSON to the configured `reports.directory` and `reports.testRecommenderJson` path with this shape:
+Write valid JSON, using the filename from `reports.testRecommendationsJson` in `nl-webt.config.json`, via `write_report_file` — alongside the current flow's spec file. Use this shape:
 
 ```json
 {

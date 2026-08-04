@@ -13,9 +13,9 @@ Do not infer the root cause from pass/fail counts alone. A consistently failing 
 
 ## Inputs
 
-- A Playwright JSON report, JUnit report, or equivalent structured test output, normally from `tests.structuredResultsPath`.
-- The command and environment needed to rerun an individual test.
-- Reporter and report settings from `nl-webt.config.json`.
+- The Playwright JSON results `run_test_file` already persisted beside the spec (`reports.playwrightResultsJson` in `nl-webt.config.json`), or equivalent structured test output.
+- The `run_test_file` tool, to rerun the spec file when investigating a failure — the finest granularity currently available is the whole file; there's no narrower per-title selector yet.
+- Report settings from `nl-webt.config.json` (`pipeline.report.maxRerunAttempts`, `reports.*`).
 
 If structured results are unavailable, report that limitation instead of guessing from incomplete console output.
 
@@ -24,10 +24,10 @@ If structured results are unavailable, report that limitation instead of guessin
 1. Parse every test result, including project, file, title, status, duration, retry number, and error details.
 2. Preserve tests that pass initially as `passed`.
 3. Preserve tests that are skipped as `skipped`.
-4. For each initial failure, rerun only that test until:
-   - the configured `reporter.maxAttempts` limit has been reached; or
+4. For each initial failure, rerun the spec with `run_test_file` until:
+   - the configured `pipeline.report.maxRerunAttempts` limit has been reached; or
    - reruns cannot continue safely.
-5. Use the narrowest available Playwright selector, such as file, project, and exact test title. Do not rerun the entire suite just to classify one test.
+5. Don't rerun an unrelated spec just to classify one test's flakiness.
 6. Record every attempt and classify the aggregate result.
 7. Produce both a readable Markdown report and a machine-readable JSON report.
 
@@ -43,7 +43,7 @@ Retries that all pass after an initial failure still make the result `flaky`. Ne
 
 ## Rerun safety
 
-- Never exceed `maxAttempts`.
+- Never exceed `pipeline.report.maxRerunAttempts`.
 - Do not rerun tests whose side effects may be destructive unless the test environment is known to be isolated and resettable.
 - Do not rerun when credentials, services, or required test data are unavailable.
 - If a rerun command itself fails, retain the error and classify the test as `inconclusive` unless the available test attempts already establish flakiness.
@@ -62,14 +62,14 @@ Keep raw stack traces available in the JSON output; avoid duplicating long trace
 
 ## JSON output
 
-Write valid JSON to the configured `reports.directory` and `reports.testReporterJson` path with this shape:
+Write valid JSON, using the filename from `reports.testReportJson` in `nl-webt.config.json`, via `write_report_file` — it writes alongside the current flow's spec file, which is where this output belongs (there is no separate `reports.directory`). Use this shape:
 
 ```json
 {
   "schemaVersion": "1.0",
   "generatedAt": "ISO-8601 timestamp",
   "sourceReport": "path or identifier",
-  "maxAttempts": 5,
+  "maxRerunAttempts": 2,
   "summary": {
     "total": 0,
     "passed": 0,
@@ -106,4 +106,4 @@ Use `null` for unavailable values. Do not add comments, Markdown fences, trailin
 
 ## Exit behavior
 
-Write the Markdown report to the configured `reports.directory` and `reports.testReporterMarkdown` path. Apply `reporter.failCiOnConsistentFailure`, `reporter.failCiOnInconclusive`, and `reporter.failCiOnFlaky` when recommending the CI status. Report flaky tests prominently even when project policy does not fail CI for them.
+Write the Markdown report, using the filename from `reports.testReportMarkdown` in `nl-webt.config.json`, via `write_report_file` — alongside the current flow's spec file. There is no configured CI-gating policy to apply; report flaky and consistently-failing tests prominently regardless — the classification itself, not a pass/fail recommendation, is the deliverable.

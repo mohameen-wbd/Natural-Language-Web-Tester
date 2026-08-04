@@ -1,4 +1,4 @@
-import { tool } from "./toolDefinition.js";
+import { err, ok, tool } from "./toolDefinition.js";
 import { z } from "zod";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -14,18 +14,6 @@ const SKIP_FILE_EXTENSIONS = new Set([
   ".zip", ".gz", ".tar", ".lock",
   ".mp4", ".mp3", ".pdf",
 ]);
-
-function ok(text: string) {
-  return { content: [{ type: "text" as const, text }] };
-}
-
-function err(e: unknown) {
-  const message = e instanceof Error ? e.message : String(e);
-  return {
-    content: [{ type: "text" as const, text: `Error: ${message}` }],
-    isError: true,
-  };
-}
 
 /**
  * Read-only file access for the Ollama runner, scoped to a fixed set of

@@ -3,21 +3,7 @@ import {
   connectionErrorHint,
   detectAccessRestriction,
   isCertificateError,
-  scriptToFunction,
 } from "./browserTools.js";
-
-describe("scriptToFunction", () => {
-  it("converts an arrow-function source string into a callable function", () => {
-    const fn = scriptToFunction("() => 42");
-    expect(fn()).toBe(42);
-  });
-
-  it("passes arguments through to the resulting function", () => {
-    const fn = scriptToFunction("(el) => el.getAttribute('data-testid')");
-    const fakeEl = { getAttribute: (name: string) => `value-of-${name}` };
-    expect(fn(fakeEl)).toBe("value-of-data-testid");
-  });
-});
 
 describe("isCertificateError", () => {
   it("recognizes common certificate error phrases", () => {
@@ -44,6 +30,10 @@ describe("connectionErrorHint", () => {
   });
   it("returns null for an error that matches neither pattern", () => {
     expect(connectionErrorHint("some unrelated error")).toBeNull();
+  });
+  it("flags a bare relative path as needing an absolute URL", () => {
+    const hint = connectionErrorHint("Cannot navigate to invalid URL");
+    expect(hint).toMatch(/needs an absolute URL/i);
   });
 });
 

@@ -58,6 +58,21 @@ These are the kinds of flows meant to be described in natural language and hande
 7. An employee tries to reach the sales dashboard or the customer list and is redirected away.
 8. Someone tries to log in with the wrong password, or sign up with an email that's already
    registered, and sees an inline error without losing what they'd typed.
+9. A customer removes an item from their cart, sees the browser's native confirm dialog first,
+   and the item stays put if they dismiss it instead of confirming.
+10. An employee cancels a pending order via a native confirm dialog, same as above — the order
+    is untouched if the dialog is dismissed.
+11. A customer pays by card: they open `/checkout`, wait for the "Connecting to Northwind Pay…"
+    spinner to clear, type a card number into the payment iframe, and only then can they place
+    the order — the "Place order" button stays disabled until the iframe confirms a saved card.
+12. A customer opens a past order's printable invoice, which loads in a brand-new tab (not the
+    current one) with no nav bar, and shows the same order data.
+13. Someone on the diagnostics page triggers an uncaught client-side error, and separately logs a
+    console error and watches its counter increment — both are simulated on demand, not real bugs.
+14. An employee uploads a product image (or a `.txt`/`.csv` file) on the inventory page and sees a
+    preview of what was read, entirely client-side.
+15. Below a 768px viewport, the desktop nav links disappear and a hamburger button reveals a
+    mobile drawer with the same links instead.
 
 ## Routes
 
@@ -65,9 +80,13 @@ These are the kinds of flows meant to be described in natural language and hande
 |---|---|---|
 | `/` | anyone | Storefront (browse + add to cart) |
 | `/login`, `/signup` | anyone | Auth |
-| `/cart` | customer | Cart + checkout |
-| `/orders` | customer | Own order history |
-| `/admin/inventory` | employee, admin | Edit stock |
+| `/cart` | customer | Cart (quick checkout, or "Pay by card" to `/checkout`) |
+| `/checkout` | customer | Card checkout — spinner, then an iframe-embedded card widget |
+| `/orders` | customer | Own order history (each order links to its invoice) |
+| `/invoice/:orderId` | customer | Standalone, chrome-less printable invoice — opens in a new tab |
+| `/diagnostics` | anyone | On-demand uncaught error / console error, for testing error capture |
+| `/embed/card-widget` | (iframe only) | The card-details widget embedded on `/checkout` |
+| `/admin/inventory` | employee, admin | Edit stock, upload a product image |
 | `/admin/orders` | employee, admin | Manage all orders |
 | `/admin/dashboard` | admin | Sales figures |
 | `/admin/customers` | admin | Customer list |
@@ -86,6 +105,36 @@ state.
 Every interactive element (inputs, buttons, links, table rows) has a stable `data-testid`, e.g.
 `product-add-prod-coffee-set`, `admin-order-mark-shipped-order-1002`, `nav-cart` — prefer those
 over text/CSS selectors when writing or reviewing generated tests.
+
+### Browser-capability coverage
+
+This app was extended specifically to exercise the browser tools beyond basic click/type — each
+of these maps to a real NL-WebT tool (`agents/tests-author.md`'s "Additional browser
+capabilities"):
+
+- **Native confirm() dialogs**: removing a cart item (`cart-remove-<productId>`) and cancelling an
+  order (`admin-order-cancel-<orderId>`) both gate on `window.confirm`, dismissed by default —
+  exactly the case `set_dialog_handler`/`getDialogs` exist for.
+- **Uncaught errors and console errors**: `/diagnostics` — `diagnostics-trigger-error` throws
+  synchronously (an uncaught `pageerror`); `diagnostics-console-error` logs a fixed
+  `console.error` message and increments `diagnostics-console-error-count`. Both messages are
+  exported constants (`DIAGNOSTICS_ERROR_MESSAGE`, `DIAGNOSTICS_CONSOLE_ERROR_MESSAGE`) so a test
+  can assert on them exactly.
+- **A popup / new tab**: each order row's `order-invoice-link-<orderId>` (`target="_blank"`) opens
+  `/invoice/:orderId` in a genuinely new tab — a chrome-less page with its own `document.title`.
+- **An iframe with an input inside**: `/checkout`'s `checkout-card-iframe` embeds
+  `/embed/card-widget`, whose `embed-card-number-input`/`embed-card-submit` live inside the frame
+  and can only be reached with `iframe: "[data-testid=checkout-card-iframe]"` (or an equivalent
+  selector) — the parent page only learns the result via `postMessage`, surfaced as
+  `checkout-card-confirmed`.
+- **A file upload**: `/admin/inventory`'s `inventory-image-input` (`<input type="file">`) accepts
+  an image, `.txt`, or `.csv`, previewed client-side via `inventory-upload-summary`.
+- **A mobile-only hamburger menu**: `NavBar`'s `.nav-desktop-links`/`.nav-mobile-toggle` are pure
+  CSS media queries (break at 767/768px) — actually resize the viewport with `set_viewport` to see
+  `nav-mobile-menu-button` and `nav-mobile-drawer`; nothing here reads the viewport in JS.
+- **An async loading state**: `/checkout` shows `checkout-payment-loading` (a spinner) for a fixed
+  ~600ms before the payment iframe replaces it — wait for the real signal (the iframe appearing),
+  never a fixed sleep.
 
 ## `generated_sample/`
 

@@ -11,3 +11,36 @@ a {
 a:hover {
   text-decoration: underline;
 }
+
+/* Responsive nav. Purely media-query driven on purpose: at >= 768px the link
+   row is visible and the hamburger does not exist as a visible element; below
+   768px it's the other way round. Nothing here reads the viewport in JS, so a
+   test has to actually resize the browser to see the mobile menu. */
+.nav-desktop-links {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.nav-mobile-toggle {
+  display: none;
+}
+
+.nav-mobile-drawer {
+  display: none;
+}
+
+@media (max-width: 767px) {
+  .nav-desktop-links {
+    display: none;
+  }
+
+  .nav-mobile-toggle {
+    display: inline-flex;
+  }
+
+  .nav-mobile-drawer {
+    display: block;
+    border-top: 1px solid var(--gray-5);
+  }
+}

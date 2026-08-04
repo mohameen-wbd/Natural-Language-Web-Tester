@@ -46,6 +46,12 @@ export interface Order {
   total: number;
   status: OrderStatus;
   placedAt: string;
+  // Only ever set when an order is cancelled — it's whatever the employee
+  // typed into the native window.prompt() on the manage-orders page.
+  cancellationReason?: string;
+  // Last 4 digits of the card, when the order was paid for through the
+  // embedded card widget on /checkout rather than the plain cart checkout.
+  paidWithCardLast4?: string;
 }
 
 export interface CartItem {

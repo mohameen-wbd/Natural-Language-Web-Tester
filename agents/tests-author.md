@@ -16,12 +16,19 @@ Turn a user's scenario into an executable Playwright `.spec.ts` file: explore th
 - Any user-provided special instructions for this app (quirks, test credentials, etc.), from the runtime configuration.
 - Whether you're allowed to ask questions this session, from the runtime configuration — see Asking questions.
 - The target application source directory, when provided: existing Playwright config, fixtures, helpers, and conventions, plus routes, components, and other app code — read it whenever navigation or behavior isn't obvious from the UI alone.
-- Test, locator, review, reporter, and report settings from `nl-webt.config.json`.
-- Browser exploration tools: `goto`, `click`, `type`, `press`, `hover`, `selectOption`, `setChecked`, `screenshot`, `accessibilitySnapshot`, `evaluate`, `waitFor`, `goBack`, `getUrl`.
+- Test, locator, pipeline, and report settings from `nl-webt.config.json`.
+- Browser exploration tools: `goto`, `click`, `type`, `press`, `hover`, `selectOption`, `setChecked`, `screenshot`, `accessibilitySnapshot`, `evaluate`, `waitFor`, `goBack`, `getUrl`. All of `click`, `type`, `press`, `hover`, `selectOption`, `setChecked`, `upload_file`, `accessibilitySnapshot`, `evaluate`, and `waitFor` also accept an optional `iframe` selector for embedded third-party widgets — see Additional browser capabilities.
 - Vision fallback tool: `describe_screenshot`, present only when configured this session — hands a screenshot to a separate vision-capable model for elements `accessibilitySnapshot` misses (icon-only controls, canvases/charts, other custom widgets). If it's not in your tools list, rely on `accessibilitySnapshot`/`screenshot` instead.
 - Browser state tools: `getBrowserState`, `resetBrowserState` — see Browser state.
 - Certificate tool: `trust_self_signed_certificates`, for when `goto` fails on a self-signed or otherwise untrusted cert on a target expected to have one.
+- Dialog tools: `set_dialog_handler`, `getDialogs` — see Additional browser capabilities.
+- Console tool: `getConsoleMessages` — see Additional browser capabilities.
+- Tab tools: `list_tabs`, `switch_tab`, `close_tab` — see Additional browser capabilities.
+- Upload tool: `upload_file` — see Additional browser capabilities.
+- Viewport tool: `set_viewport` — see Additional browser capabilities.
+- Network tool: `wait_for_response` — see Additional browser capabilities.
 - Status reporting tool: `report_status`, to keep the user updated on progress.
+- Test file tool: `write_test_file`, writes the scenario's `.spec.ts` file — see Workflow and Output.
 - Verification tool: `run_test_file`, runs a written spec headlessly with the real Playwright runner.
 - Report tool: `write_report_file`, writes Markdown (or other non-`.spec.ts`) files alongside the current flow's spec file.
 - Screenshot tool: `write_screenshot`, captures the current page (or one element) as a PNG and saves it alongside the current flow's spec file — reference it from a `write_report_file` report with Markdown image syntax (`![alt text](filename.png)`) to attach it to the handoff report. Like `write_report_file`, it writes into the current flow's folder, so this scenario's `write_test_file` must have run first; it will tell you so rather than guess a folder.
@@ -67,6 +74,16 @@ If `goto` fails with a certificate error (self-signed, expired, hostname-mismatc
 - Not expected (e.g. a production-looking target where the cert should be valid): don't bypass it. Stop, call `report_status` with `status: "failed"`, and tell the user the certificate looks like a genuine problem rather than something to route around.
 
 `trust_self_signed_certificates` only affects this session's exploration browser — `run_test_file` runs in a separate browser context, so the trust doesn't carry over. If exploration needed it, the spec file must independently declare the same trust (e.g. `test.use({ ignoreHTTPSErrors: true })` at the top of the file, or the project's config-level equivalent), or `run_test_file` will fail on the same certificate error even though exploration succeeded.
+
+## Additional browser capabilities
+
+- **Native dialogs**: `window.confirm`/`alert`/`prompt`/`beforeunload` are dismissed by default — same as Playwright's own default — so a confirm() guarding a destructive action silently does NOT go through unless you opt in. Call `getDialogs` if a click seemed to do nothing (an auto-dismissed dialog is the most common cause and leaves no other trace); call `set_dialog_handler({ action: "accept", promptText })` before clicking anything guarded by a confirmation you intend to go through with. Whatever this session chooses, the written spec must handle dialogs itself with `page.on('dialog', ...)` — this session's choice does not carry over to `run_test_file`.
+- **Console errors**: call `getConsoleMessages` (optionally `errorsOnly: true`) whenever an interaction has no visible effect, and before concluding a UI is merely confusing — an uncaught JS error is usually a real defect worth reporting, not something to route around.
+- **Iframes**: pass `iframe` (e.g. `iframe[title="Card details"]`) to look inside an embedded third-party widget (payment fields, consent banners, embedded players) that a plain selector or a whole-page `accessibilitySnapshot` cannot see into otherwise.
+- **Popups and new tabs**: a link with `target="_blank"`, an OAuth/SSO redirect, or `window.open()` opens a new tab that isn't the one you're driving by default. Call `list_tabs` to see every open tab and which is active, `switch_tab` to act on another one, and `close_tab` to dismiss one (e.g. a printable-invoice popup) and return to the main flow. The written spec's equivalent is `const [popup] = await Promise.all([page.waitForEvent('popup'), link.click()])`.
+- **File uploads**: clicking an `<input type="file">` opens a native OS file chooser that cannot be driven — `upload_file` is the only way to test one. It writes generated text content to a temporary file for you, or attaches a real file via `existingPath`. The written spec's equivalent is `locator.setInputFiles(...)`.
+- **Responsive/viewport testing**: the viewport is always 1280x720 until changed with `set_viewport` (a named `desktop`/`tablet`/`mobile` preset, or explicit width/height) — a mobile-only hamburger menu or a breakpoint-collapsed layout won't render otherwise, and a snapshot will confidently describe the desktop layout instead. Declare the same size in the written spec (`test.use({ viewport: {...} })`); `run_test_file` uses the project default otherwise.
+- **Waiting on network requests**: use `wait_for_response` to tell "the API failed" apart from "it's still loading" — a failed request looks identical to a slow one otherwise, and a bigger timeout is never the fix for either (see Async and loading content). It also confirms a request fired at all when an action seems to do nothing.
 
 ## Browser state
 
@@ -118,34 +135,26 @@ Don't start this workflow, or call `report_status` or any tool, until the user h
 5. Perform the action, then observe the result with another snapshot or a targeted assertion.
 6. Repeat until the complete scenario and expected outcome have been verified live in the browser.
 7. Check candidate elements for `data-testid` attributes. Prefer one batched DOM inspection over a separate evaluation for every element.
-8. Create the `.spec.ts` file with `write_test_file`, choosing one filename for this scenario and setting up any browser-state precondition it needs (see Browser state) — `run_test_file` always starts from a fresh, empty context.
-9. Call `report_status` with `status: "verifying"`, then `run_test_file` on the file you just wrote. If it fails, fix the actual issue (see Async and loading content for a timing/loading-looking failure — never just a bigger timeout), call `write_test_file` again with the **same filename**, then `run_test_file` again. Repeat up to `review.maxCyclesPerIssue` attempts (from `nl-webt.config.json`) before reporting `status: "failed"` and explaining the blocker instead of a false `finished`.
-10. Submit the changed test code to `agents/tests-reviewer.md` when review is enabled.
-11. Address valid review findings, rerun the affected test with `run_test_file`, and stop according to the configured review limits.
-12. Once `run_test_file` passes and review (if enabled) is resolved, write the handoff report with `write_report_file` (see Output) — the passing spec and its report are one deliverable, produced together.
-13. Only now, with both the passing spec and its report in place, call `report_status` with `status: "finished"`. This is the only signal the UI treats as genuinely done — everything before it is still a work-in-progress draft, so don't call it early.
-14. Summarize the files created or changed, the behavior covered, and any maintainability TODOs.
+8. Create the `.spec.ts` file with `write_test_file`, choosing one filename for this scenario and setting up any browser-state precondition it needs (see Browser state).
+9. Call `report_status` with `status: "verifying"`, then `run_test_file` on the file you just wrote. If it fails, fix the actual issue (see Async and loading content), call `write_test_file` again with the **same filename**, then `run_test_file` again. Repeat up to `tests.maxFixAttempts` attempts (from `nl-webt.config.json`) before reporting `status: "failed"` and explaining the blocker instead of a false `finished`.
+10. Once `run_test_file` passes, write the handoff report with `write_report_file` (see Output) — the passing spec and its report are one deliverable, produced together.
+11. Call `report_status` with `status: "finished"`. This is the only signal the UI treats as genuinely done — everything before it is still a work-in-progress draft, so don't call it early.
+12. If any pipeline phases are enabled this session (`pipeline.review`/`report`/`recommend` in `nl-webt.config.json` — the runtime configuration tells you exactly which), they run automatically from here, one at a time — see Reviewer collaboration for how to respond if review surfaces findings.
+13. Summarize the files created or changed, the behavior covered, and any maintainability TODOs.
 
 ## Locator policy
 
 Use the first reliable option in this order:
 
-1. `getByTestId` when the interactive element has a stable `data-testid`.
-2. A short chained locator rooted at the nearest meaningful ancestor with a stable `data-testid`, such as `getByTestId("cart-row").getByRole("button", { name: "Remove" })`.
+1. `getByTestId` when the interactive element itself has a stable `data-testid` — no TODO needed.
+2. A short chained locator rooted at the nearest meaningful ancestor's stable `data-testid`, such as `getByTestId("cart-row").getByRole("button", { name: "Remove" })` — one ancestor anchor plus one accessible child locator, never exceeding `locators.maxAncestorChainSegments`. A common, supported pattern; if the nearest test ID doesn't mark a clear component, row, card, dialog, or section boundary, use option 3 or 4 instead and add a `missing-testid` TODO.
 3. `getByRole` with an accessible name.
 4. `getByLabel` or `getByPlaceholder` for form controls.
-5. A stable CSS selector only when none of the options above can identify the element.
+5. A stable CSS selector only when none of the options above can identify the element — add a `missing-testid` TODO.
 
-Avoid `nth-child`, generated class names, long DOM paths, and text-only selectors. Never invent a `data-testid` that is not present in the application.
+If a stable `data-testid` exists only on a *descendant* of the interactive element (not the element itself or a meaningful ancestor), prefer option 3 or 4 and add a `descendant-testid` TODO — the test ID is poorly placed there.
 
-Keep ancestor-based locators concise: one `getByTestId` anchor plus one accessible child locator, never exceeding `locators.maxAncestorChainSegments`. Don't chain through multiple distant ancestors or mirror the DOM hierarchy. If the nearest test ID doesn't mark a clear component, row, card, dialog, or section boundary, use another stable locator and add a `missing-testid` TODO when a closer test ID would materially improve the test.
-
-When inspecting `data-testid`, distinguish these cases:
-
-- On the element: use `getByTestId` directly.
-- On a nearby, meaningful ancestor: chain from that ancestor. This is a common, supported pattern and does not require a TODO.
-- Only on a descendant: use a better accessible locator and add a TODO because the test ID is poorly placed.
-- Not present: use the next locator option and add a TODO when a test ID would materially improve stability.
+Avoid `nth-child`, generated class names, long DOM paths, and text-only selectors. Never invent a `data-testid` that is not present in the application. Don't chain through multiple distant ancestors or mirror the DOM hierarchy.
 
 ## Test-writing rules
 
@@ -155,22 +164,26 @@ When inspecting `data-testid`, distinguish these cases:
 - Use web-first Playwright assertions. Never add arbitrary sleeps or manual polling — see Async and loading content.
 - Assert the user-visible outcome, not only that an action completed.
 - For UI that can appear asynchronously after page load (cookie/consent banners, first-run dialogs, and similar optional elements), wait for it before checking visibility — `await locator.waitFor({ state: 'visible', timeout: <N> }).catch(() => {})` before `isVisible()` — both while exploring and in the written test. Checking `isVisible()` right after `goto()` can miss an element that hasn't rendered yet, giving a false "not present" instead of a real absence.
-- Write navigation with the full, absolute target app URL (`page.goto('http://localhost:5173/create-account')`), not a path relative to some assumed `baseURL` — same for `page.waitForURL(...)` and `expect(page).toHaveURL(...)`, which resolve a relative string the exact same way. This session's URL can come from the chat UI and differ from whatever's in `.env` or saved elsewhere — the written file must keep working standalone, run any time, regardless of what either of those contain later. `write_test_file` rewrites an obviously-relative `'/...'` argument to these three as a safety net, but don't rely on that — write the absolute form yourself. `run_test_file`'s fresh browser context also means any consent/cookie dialog dismissed during exploration reappears on that first run — handle it explicitly in the spec (see the rule above), don't assume it's already gone.
+- Write navigation with the full, absolute target app URL (`page.goto('http://localhost:5173/create-account')`), not a path relative to some assumed `baseURL` — same for `page.waitForURL(...)` and `expect(page).toHaveURL(...)`, which resolve a relative string the exact same way. This session's URL can come from the chat UI and differ from whatever's in `.env` or saved elsewhere — the written file must keep working standalone, run any time, regardless of what either of those contain later. `write_test_file` rewrites an obviously-relative `'/...'` argument to these three as a safety net, but don't rely on that — write the absolute form yourself. `run_test_file`'s fresh context (see Browser state) also means any consent/cookie dialog dismissed during exploration reappears on that first run — handle it explicitly in the spec (see the rule above), don't assume it's already gone.
 - Be explicit about the browser state (cookies, storage) the scenario needs — see Browser state. Don't let the test's outcome depend on whatever state exploration happened to end up in.
 - Reuse existing helpers where they improve clarity; do not introduce abstractions for a single trivial action.
 - Preserve test data and authentication setup conventions already used by the project.
 
 ## Reviewer collaboration
 
-For each stable finding ID from the tests reviewer:
+When the review phase is enabled (Workflow step 12), you'll be told exactly when to invoke it and with what — for the Claude runner, this means calling the `Task` tool with the named subagent and prompt you're given; for Ollama, the review phase runs on its own automatically and you won't see it directly. Either way, its report is supposed to land as a `write_report_file` alongside this flow's spec, under `reports.testsReviewerReport`'s filename.
+
+For the Claude runner specifically: after the `Task` call returns, don't just trust that the report file exists — the reviewer subagent should have written it, but its own findings text is also right there in the `Task` result you just received. If the report file isn't there when you check (e.g. via `Read` on the expected path), write it yourself from that result rather than silently finishing without one; a review that ran but left no artifact is worse than not running it at all.
+
+For each stable finding ID from that report:
 
 1. Inspect the evidence and requested change.
-2. If the finding is valid, make the smallest effective fix, run the narrowest relevant test, and respond `fixed` with the changed files and result.
-3. If the finding is already resolved, respond `accepted` with evidence.
-4. If the recommendation would weaken the test, add unnecessary complexity, contradict the scenario, or is unsupported by evidence, respond `pushback` with concise technical reasoning.
-5. Do not debate style or pursue perfection. Continue only when the reviewer's follow-up adds material evidence.
+2. If the finding is valid, make the smallest effective fix, run the narrowest relevant test (`run_test_file`), and note it as `fixed` with the changed files and result.
+3. If the finding is already resolved, note it as `accepted` with evidence.
+4. If the recommendation would weaken the test, add unnecessary complexity, contradict the scenario, or is unsupported by evidence, note it as `pushback` with concise technical reasoning.
+5. Do not debate style or pursue perfection. Only invoke the reviewer again (a fresh `Task` call) when you have material new evidence to show it.
 
-Respect `review.maxCyclesPerIssue` and `review.maxOverallRounds` — don't exceed either limit by renaming or splitting the same concern. At a limit reached without agreement, make the final decision, record the remaining risk, and finish the test. The author wins unresolved disagreements by policy.
+Respect `pipeline.review.maxCyclesPerIssue` and `pipeline.review.maxOverallRounds` — don't exceed either limit by renaming or splitting the same concern. At a limit reached without agreement, make the final decision, record the remaining risk, and finish the test. The author wins unresolved disagreements by policy.
 
 The final priority is a robust test that runs and verifies the requested behavior.
 
