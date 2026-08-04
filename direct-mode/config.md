@@ -3,8 +3,8 @@
 Fill in for the app you're testing, then tell your assistant to read this file and
 `special-instructions.md` before exploring — nothing here is read automatically.
 
-- **Target application URL:** _(e.g. `http://localhost:5173`)_
-- **Target application source directory:** _(optional, e.g. `../my-app`)_
+- **Target application URL:** `http://localhost:5173`
+- **Target application source directory:** `sample_target_app/src`
 - **Allow the agent to ask me questions during exploration:** yes
   _(if no, it must assume an answer and document `Question: ... Assuming: ...` instead of asking — see "Asking questions" in `agents/tests-author.md`)_
 
